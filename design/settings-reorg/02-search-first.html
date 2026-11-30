@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneBox settings — direction 02 · search-first directory</title>
+<style>
+  :root {
+    --bg: #0c0e12; --panel: #14171d; --panel-2: #1a1e25; --line: #262b34; --text: #e8ecf1; --muted: #8a94a3;
+    --accent: #2dd4bf; --accent-ink: #062b26; --ok: #16a34a; --warn: #d97706; --danger: #dc2626;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  button, input { font: inherit; color: inherit; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .ver { color: var(--muted); font-size: 12px; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); display: inline-flex; gap: 6px; align-items: center; }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .spacer { flex: 1; }
+  .btn { border: 1px solid var(--line); background: var(--panel); padding: 7px 14px; border-radius: 9px; cursor: pointer; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 34px 24px 80px; }
+  .hero h2 { font-size: 26px; margin: 0 0 6px; }
+  .hero p { color: var(--muted); margin: 0 0 22px; }
+  .bigsearch { position: relative; margin-bottom: 34px; }
+  .bigsearch input { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 15px 16px 15px 46px; font-size: 15px; outline: none; }
+  .bigsearch input:focus { border-color: var(--accent); }
+  .bigsearch svg { position: absolute; left: 16px; top: 16px; width: 18px; height: 18px; color: var(--muted); }
+  .bigsearch .scope { position: absolute; left: 46px; bottom: -19px; font-size: 11.5px; color: var(--muted); }
+
+  h3.sec { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 0 0 12px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 34px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 15px 16px; text-decoration: none; color: var(--text); display: block; }
+  .tile:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  .tile .top { display: flex; align-items: center; gap: 9px; margin-bottom: 5px; }
+  .tile .ico { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); font-size: 14px; flex: none; }
+  .tile b { font-size: 14px; font-weight: 600; }
+  .tile .count { margin-left: auto; font-size: 11px; color: var(--muted); }
+  .tile small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+  .tile .flag { display: inline-block; margin-top: 9px; font-size: 11px; font-weight: 700; color: #fbbf24; }
+
+  .twocol { display: grid; grid-template-columns: 1.15fr .85fr; gap: 26px; }
+  .list { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .item { display: flex; align-items: center; gap: 11px; padding: 11px 15px; border-bottom: 1px solid var(--line); text-decoration: none; color: var(--text); }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: var(--panel-2); }
+  .item .t { font-size: 13.5px; font-weight: 600; }
+  .item .where { font-size: 11.5px; color: var(--muted); }
+  .item .go { margin-left: auto; font-size: 11.5px; color: var(--accent); font-weight: 600; }
+  .changed { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  .changed li { display: flex; gap: 10px; padding: 11px 15px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .changed li:last-child { border-bottom: 0; }
+  .changed .k { color: var(--muted); min-width: 96px; font-size: 12.5px; }
+  .changed .v { color: var(--text); }
+  .changed .from { color: var(--muted); text-decoration: line-through; }
+
+  /* ---------- command palette overlay ---------- */
+  .scrim { position: fixed; inset: 0; background: rgba(4,6,9,.62); backdrop-filter: blur(2px); z-index: 20; }
+  .palette { position: fixed; z-index: 21; left: 50%; top: 96px; transform: translateX(-50%); width: 620px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.55); overflow: hidden; }
+  .palette .q { display: flex; align-items: center; gap: 11px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .palette .q svg { width: 17px; height: 17px; color: var(--muted); flex: none; }
+  .palette .q input { flex: 1; background: none; border: 0; outline: none; font-size: 15px; }
+  .palette .q span { font-size: 11.5px; color: var(--muted); flex: none; }
+  .palette .res { max-height: 344px; overflow: auto; padding: 6px; }
+  .palette .grp { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 700; padding: 10px 10px 5px; }
+  .palette .r { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; text-decoration: none; color: var(--text); }
+  .palette .r b { font-size: 13.5px; font-weight: 600; }
+  .palette .r b em { font-style: normal; color: var(--accent); }
+  .palette .r small { color: var(--muted); font-size: 11.5px; margin-left: auto; }
+  .palette .r .grpname { color: var(--muted); font-size: 11.5px; }
+  .palette .r.sel { background: color-mix(in srgb, var(--accent) 14%, var(--panel-2)); box-shadow: inset 2px 0 0 var(--accent); }
+  .palette .foot { display: flex; gap: 16px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+  .palette kbd { font: 11px ui-monospace, Consolas, monospace; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; background: var(--panel-2); }
+  .palette .nores { padding: 22px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+  .palette .nores b { color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>
+  <h1>PhoneBox</h1><span class="ver">v1.42.0</span>
+  <span class="pill"><i></i>Pixel 8 · connected</span>
+  <div class="spacer"></div>
+  <button class="btn">Open on phone</button>
+  <button class="btn">Revert</button>
+  <button class="btn primary">Save</button>
+</header>
+
+<div class="wrap">
+  <div class="hero">
+    <h2>Settings</h2>
+    <p>38 settings across 7 areas. Search reaches titles, helpers and field labels — not only the headings.</p>
+    <div class="bigsearch">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="text" value="batt" aria-label="Search settings">
+      <span class="scope">Searching titles, descriptions and field labels · 5 matches in 2 areas</span>
+    </div>
+  </div>
+
+  <h3 class="sec">Areas</h3>
+  <div class="tiles">
+    <a class="tile" href="#"><div class="top"><span class="ico">▦</span><b>Layout</b><span class="count">3</span></div>
+      <small>Pages grid, shortcuts, rule presets.</small></a>
+    <a class="tile" href="#"><div class="top"><span class="ico">◉</span><b>Widgets &amp; data</b><span class="count">7</span></div>
+      <small>Weather, ping, stocks, calendars, photos, feeds, cameras.</small></a>
+    <a class="tile" href="#"><div class="top"><span class="ico">⇄</span><b>Connections</b><span class="count">6</span></div>
+      <small>Home Assistant, MQTT, Discord, Steam, OBS, app console.</small>
+      <span class="flag">MQTT has no broker yet</span></a>
+    <a class="tile" href="#"><div class="top"><span class="ico">▤</span><b>Device</b><span class="count">9</span></div>
+      <small>Display, night mode, OLED, kiosk, battery care, phone mic, bridge.</small></a>
+    <a class="tile" href="#"><div class="top"><span class="ico">✦</span><b>AI agents</b><span class="count">7</span></div>
+      <small>Cursor, Pi, Gentle Shell, Antigravity, permissions, quotas.</small></a>
+    <a class="tile" href="#"><div class="top"><span class="ico">⚙</span><b>System</b><span class="count">6</span></div>
+      <small>Phone connection, phones, network, updates, webhooks, advanced.</small></a>
+  </div>
+
+  <div class="twocol">
+    <div>
+      <h3 class="sec">Recently changed</h3>
+      <ul class="changed">
+        <li><span class="k">Night mode</span><span class="v"><span class="from">23:00</span> → 22:30 · 12 min ago</span></li>
+        <li><span class="k">Weather</span><span class="v">location: Madrid, ES · 2 h ago</span></li>
+        <li><span class="k">Display</span><span class="v">accent: teal · yesterday</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3 class="sec">Needs attention</h3>
+      <div class="list">
+        <a class="item" href="#"><div><div class="t">MQTT</div><div class="where">Connections · no broker configured</div></div><span class="go">Set up</span></a>
+        <a class="item" href="#"><div><div class="t">Kiosk</div><div class="where">Device · never configured</div></div><span class="go">Open</span></a>
+        <a class="item" href="#"><div><div class="t">Battery care</div><div class="where">Device · charge limit off, 100% overnight</div></div><span class="go">Review</span></a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="scrim"></div>
+<div class="palette" role="dialog" aria-label="Search settings">
+  <div class="q">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input type="text" value="batt" aria-label="Search settings">
+    <span>5 results</span>
+  </div>
+  <div class="res">
+    <div class="grp">Device</div>
+    <a class="r sel" href="#"><b><em>Batt</em>ery care</b><span class="grpname">Device</span><small>charge limit 80%</small></a>
+    <a class="r" href="#"><b>Device <em>batt</em>eries</b><span class="grpname">Device</span><small>Corsair K70 · 82%</small></a>
+    <a class="r" href="#"><b>Display › Show <em>batt</em>ery percentage</b><span class="grpname">Device</span><small>on</small></a>
+    <div class="grp">AI agents</div>
+    <a class="r" href="#"><b>Quotas &amp; CodexBar › <em>batt</em>ery-saver poll</b><span class="grpname">AI agents</span><small>60 s</small></a>
+    <a class="r" href="#"><b>Pi sessions › Show <em>batt</em>ery drain</b><span class="grpname">AI agents</span><small>off</small></a>
+  </div>
+  <div class="foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span><span style="margin-left:auto">Fields match too, so you land on the exact control</span></div>
+</div>
+
+</body>
+</html>

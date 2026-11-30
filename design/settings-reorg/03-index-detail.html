@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneBox settings — direction 03 · index and detail</title>
+<style>
+  :root {
+    --bg: #0c0e12; --panel: #14171d; --panel-2: #1a1e25; --line: #262b34; --text: #e8ecf1; --muted: #8a94a3;
+    --accent: #2dd4bf; --accent-ink: #062b26; --ok: #16a34a; --warn: #d97706; --danger: #dc2626;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; height: 100vh; overflow: hidden; }
+  button, input, select { font: inherit; color: inherit; }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .ver { color: var(--muted); font-size: 12px; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); display: inline-flex; gap: 6px; align-items: center; }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .spacer { flex: 1; }
+  .btn { border: 1px solid var(--line); background: var(--panel-2); padding: 6px 13px; border-radius: 9px; cursor: pointer; font-size: 13px; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  .btn.ghost { background: transparent; }
+  .dirtydot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); display: inline-block; margin-right: 7px; vertical-align: middle; }
+
+  .shell { display: grid; grid-template-columns: 330px minmax(0, 1fr); height: calc(100vh - 57px); }
+
+  /* ---------- index ---------- */
+  .index { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .index .top { padding: 12px 12px 10px; border-bottom: 1px solid var(--line); }
+  .filter { position: relative; }
+  .filter input { width: 100%; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px 8px 32px; outline: none; font-size: 13px; }
+  .filter input:focus { border-color: var(--accent); }
+  .filter svg { position: absolute; left: 10px; top: 9px; width: 14px; height: 14px; color: var(--muted); }
+  .filter .hintline { font-size: 11.5px; color: var(--muted); padding: 8px 2px 0; }
+  .filter .hintline b { color: var(--text); font-weight: 600; }
+  .listing { overflow: auto; padding: 8px 8px 24px; min-height: 0; }
+  .g { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 700; padding: 12px 8px 5px; }
+  .g:first-child { padding-top: 4px; }
+  .it { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 8px; text-decoration: none; color: var(--text); font-size: 13.5px; }
+  .it:hover { background: var(--panel-2); }
+  .it.sel { background: color-mix(in srgb, var(--accent) 14%, var(--panel-2)); box-shadow: inset 2px 0 0 var(--accent); font-weight: 600; }
+  .it .st { margin-left: auto; font-size: 11px; color: var(--muted); flex: none; }
+  .it .st.warn { color: #fbbf24; }
+  .it .st.ok { color: #4ade80; }
+  .it .edit { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+
+  /* ---------- detail ---------- */
+  .detail { overflow: auto; padding: 26px 34px 60px; }
+  .detail .head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 6px; }
+  .detail h2 { font-size: 22px; margin: 0; }
+  .detail .path { color: var(--muted); font-size: 12.5px; margin: 0 0 18px; }
+  .detail .path b { color: var(--text); }
+  .detail .lead { color: var(--muted); max-width: 68ch; margin: 0 0 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 14px; max-width: 760px; }
+  .panel h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 14px; font-weight: 700; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 15px; }
+  .field label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .field .hint { font-size: 12px; color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+  input[type=text], select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .switch { position: relative; width: 40px; height: 22px; flex: 0 0 40px; display: inline-block; }
+  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 99px; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; background: #fff; border-radius: 50%; }
+  .switch.on span { background: var(--accent); }
+  .switch.on span::after { left: 21px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg span { padding: 6px 13px; font-size: 13px; }
+  .seg span.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  td { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { color: var(--muted); width: 42%; }
+  .stickyfoot { position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 12px 20px; margin: 6px -34px -60px; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  .chip { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); color: #fbbf24; }
+</style>
+</head>
+<body>
+<header>
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>
+  <h1>PhoneBox</h1><span class="ver">v1.42.0</span>
+  <span class="pill"><i></i>Pixel 8 · connected</span>
+  <div class="spacer"></div>
+  <span style="font-size:12.5px;color:var(--muted)"><span class="dirtydot"></span>1 unsaved change</span>
+  <button class="btn ghost">Open on phone</button>
+  <button class="btn ghost">Revert</button>
+  <button class="btn primary">Save</button>
+</header>
+
+<div class="shell">
+  <div class="index">
+    <div class="top">
+      <div class="filter">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="text" placeholder="Filter 38 settings" aria-label="Filter settings">
+      </div>
+      <div class="hintline"><b>38 settings</b> · 2 need attention · 1 edited</div>
+    </div>
+    <div class="listing">
+      <div class="g">Layout</div>
+      <a class="it" href="#">Pages<span class="st">4</span></a>
+      <a class="it" href="#">Shortcuts<span class="st">6</span></a>
+      <a class="it" href="#">Rules<span class="st">3</span></a>
+
+      <div class="g">Widgets &amp; data</div>
+      <a class="it" href="#">Weather<span class="st ok">ok</span></a>
+      <a class="it" href="#">Ping<span class="st">3 hosts</span></a>
+      <a class="it" href="#">Stocks<span class="st">5</span></a>
+      <a class="it" href="#">Calendars<span class="st">2</span></a>
+      <a class="it" href="#">Photos<span class="st">folder</span></a>
+      <a class="it" href="#">News feeds<span class="st">4</span></a>
+      <a class="it" href="#">Cameras<span class="st">1</span></a>
+
+      <div class="g">Connections</div>
+      <a class="it" href="#">Home Assistant<span class="st ok">ok</span></a>
+      <a class="it" href="#">MQTT<span class="st warn">no broker</span></a>
+      <a class="it" href="#">Discord<span class="st">off</span></a>
+      <a class="it" href="#">Steam<span class="st">off</span></a>
+      <a class="it" href="#">OBS Studio<span class="st ok">ok</span></a>
+      <a class="it" href="#">App console<span class="st">3 apps</span></a>
+
+      <div class="g">Device</div>
+      <a class="it" href="#">Display<span class="st">AMOLED</span></a>
+      <a class="it" href="#">Night mode<span class="st">22:30</span><span class="edit"></span></a>
+      <a class="it" href="#">OLED protection<span class="st ok">on</span></a>
+      <a class="it" href="#">Page switching<span class="st">auto</span></a>
+      <a class="it" href="#">Kiosk<span class="st warn">not set</span></a>
+      <a class="it sel" href="#">Battery care<span class="st">80%</span></a>
+      <a class="it" href="#">Device batteries<span class="st">2</span></a>
+      <a class="it" href="#">Phone mic<span class="st">off</span></a>
+      <a class="it" href="#">Phone bridge<span class="st ok">on</span></a>
+
+      <div class="g">AI agents</div>
+      <a class="it" href="#">Cursor sessions<span class="st">on</span></a>
+      <a class="it" href="#">Pi sessions<span class="st">on</span></a>
+      <a class="it" href="#">Gentle Shell<span class="st">on</span></a>
+      <a class="it" href="#">Antigravity<span class="st">off</span></a>
+      <a class="it" href="#">Permission prompts<span class="st">3</span></a>
+      <a class="it" href="#">Quotas &amp; CodexBar<span class="st">2</span></a>
+      <a class="it" href="#">llama-swap<span class="st">local</span></a>
+
+      <div class="g">System</div>
+      <a class="it" href="#">Phone connection<span class="st ok">adb</span></a>
+      <a class="it" href="#">Phones<span class="st">1</span></a>
+      <a class="it" href="#">Wi-Fi &amp; Tailscale<span class="st">wifi</span></a>
+      <a class="it" href="#">Updates<span class="st">1.42.0</span></a>
+      <a class="it" href="#">Webhooks<span class="st">token</span></a>
+      <a class="it" href="#">Appearance<span class="st">teal</span></a>
+      <a class="it" href="#">Control Deck<span class="st">off</span></a>
+      <a class="it" href="#">Advanced<span class="st">json</span></a>
+    </div>
+  </div>
+
+  <div class="detail">
+    <div class="head">
+      <h2>Battery care</h2>
+      <span class="chip" style="margin-top:8px">needs review</span>
+    </div>
+    <p class="path">Device › <b>Battery care</b></p>
+    <p class="lead">Caps charging through the phone's power controls so the panel can stay plugged in overnight without cooking the cell.</p>
+
+    <div class="panel">
+      <h3>Charging</h3>
+      <div class="row" style="margin-bottom:16px">
+        <span class="switch on"><span></span></span>
+        <span>Stop charging at a limit</span>
+        <span class="hint" style="margin-left:auto">Currently 80% · 4 210 mWh saved this week</span>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>Charge limit</label><input type="text" value="80%"><span class="hint">Between 50% and 100%.</span></div>
+        <div class="field"><label>Resume below</label><input type="text" value="60%"></div>
+      </div>
+      <div class="field"><label>Behavior when the limit is reached</label>
+        <div class="row"><span class="seg"><span>Stop charging</span><span class="on">Run from the cable</span><span>Notify only</span></span></div>
+        <span class="hint">Running from the cable keeps the panel alive without cycling the battery.</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>Schedule</h3>
+      <div class="grid2">
+        <div class="field"><label>Apply limit from</label><input type="text" value="23:00"></div>
+        <div class="field"><label>Until</label><input type="text" value="07:00"></div>
+      </div>
+      <div class="row"><span class="switch"><span></span></span><span>Full charge on weekends</span></div>
+    </div>
+
+    <div class="panel">
+      <h3>Where this is used</h3>
+      <table>
+        <tr><td>Widgets</td><td>Battery widget on Pages 1 and 4</td></tr>
+        <tr><td>Settings that read it</td><td>Display › battery percentage, Kiosk</td></tr>
+        <tr><td>Stored in</td><td><code style="font:12px ui-monospace,Consolas,monospace">config.json › battery.limit</code></td></tr>
+      </table>
+    </div>
+
+    <div class="stickyfoot">
+      <span><span class="dirtydot" style="margin-right:6px"></span>Battery care changed — Save applies it with the rest of the page</span>
+      <span class="spacer" style="flex:1"></span>
+      <button class="btn ghost">Reset to saved</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneBox settings — direction 01 · grouped sidebar, compact rows</title>
+<style>
+  :root {
+    --bg: #0c0e12; --panel: #14171d; --panel-2: #1a1e25; --line: #262b34; --text: #e8ecf1; --muted: #8a94a3;
+    --accent: #2dd4bf; --accent-ink: #062b26; --danger: #dc2626; --ok: #16a34a; --warn: #d97706;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 14px; padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .ver { color: var(--muted); font-size: 12px; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); display: inline-flex; gap: 6px; align-items: center; }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .spacer { flex: 1; }
+  .btn { border: 1px solid var(--line); background: var(--panel); padding: 7px 14px; border-radius: 9px; white-space: nowrap; cursor: pointer; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  .btn.dirty::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-ink); margin-right: 7px; vertical-align: middle; opacity: .8; }
+  .layout { display: grid; grid-template-columns: 268px minmax(0, 1fr) 210px; gap: 28px; max-width: 1440px; margin: 0 auto; padding: 22px 24px 60px; }
+
+  /* ---------- left: search + grouped nav ---------- */
+  aside { position: sticky; top: 76px; align-self: start; }
+  .searchbox { position: relative; margin-bottom: 18px; }
+  .searchbox input { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px 9px 34px; outline: none; }
+  .searchbox input:focus { border-color: var(--accent); }
+  .searchbox svg { position: absolute; left: 11px; top: 10px; width: 15px; height: 15px; color: var(--muted); }
+  .searchbox kbd { position: absolute; right: 9px; top: 8px; font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; background: var(--panel-2); }
+  .group { margin-bottom: 16px; }
+  .group > span { display: block; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 0 0 6px 10px; }
+  .group a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; color: var(--text); text-decoration: none; border: 1px solid transparent; font-size: 13.5px; }
+  .group a:hover { background: var(--panel-2); }
+  .group a.on { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); font-weight: 650; }
+  .group a .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--warn); margin-left: auto; flex: none; }
+  .group a .badge { margin-left: auto; font-size: 10.5px; font-weight: 700; color: var(--accent-ink); background: var(--accent); border-radius: 99px; padding: 0 6px; }
+  .group a .num { margin-left: auto; font-size: 11px; color: var(--muted); }
+
+  /* ---------- main ---------- */
+  .crumb { color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+  .crumb b { color: var(--text); font-weight: 600; }
+  h2 { font-size: 21px; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 20px; max-width: 74ch; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 8px; overflow: hidden; }
+  .card.open { border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+  .card.pending { border-left: 2px solid var(--accent); }
+  summary { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--panel-2); }
+  .card.open summary { border-bottom: 1px solid var(--line); }
+  .ttl { font-size: 14px; font-weight: 600; flex: none; }
+  .state { flex: 1; min-width: 0; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag { font-size: 11px; font-weight: 700; letter-spacing: .03em; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); flex: none; }
+  .tag.ok { color: #4ade80; border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+  .tag.warn { color: #fbbf24; border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+  .tag.edit { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  .chev { width: 14px; height: 14px; color: var(--muted); flex: none; transition: transform .18s; }
+  .card.open .chev { transform: rotate(180deg); }
+  .body { padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; min-width: 0; }
+  .field label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .field .hint { font-size: 12px; color: var(--muted); }
+  input[type=text], input[type=number], select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; min-width: 0; }
+  input:focus, select:focus { border-color: var(--accent); }
+  .full { grid-column: 1 / -1; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .switch { position: relative; width: 40px; height: 22px; flex: 0 0 40px; display: inline-block; }
+  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 99px; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; background: #fff; border-radius: 50%; }
+  .switch.on span { background: var(--accent); }
+  .switch.on span::after { left: 21px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg span { padding: 6px 13px; font-size: 13px; }
+  .seg span.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .cardfoot { border-top: 1px solid var(--line); padding: 10px 16px; display: flex; gap: 12px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .cardfoot .spacer { flex: 1; }
+  .link { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .note { font-size: 12.5px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 18px; }
+  .note b { color: var(--text); }
+
+  /* ---------- right: on this page ---------- */
+  .rail { position: sticky; top: 76px; align-self: start; font-size: 12.5px; }
+  .rail h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+  .rail a { display: block; padding: 4px 10px; border-left: 1px solid var(--line); color: var(--muted); text-decoration: none; }
+  .rail a.on { color: var(--text); border-left-color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>
+  <h1>PhoneBox</h1><span class="ver">v1.42.0</span>
+  <span class="pill"><i></i>Pixel 8 · connected</span>
+  <div class="spacer"></div>
+  <select class="lang" style="padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel-2);font-size:12.5px"><option>English</option><option>Español</option></select>
+  <span style="font-size:12.5px;color:var(--muted)">2 unsaved changes</span>
+  <button class="btn">Open on phone</button>
+  <button class="btn">Revert</button>
+  <button class="btn primary dirty">Save</button>
+</header>
+
+<div class="layout">
+
+  <aside>
+    <div class="searchbox">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="text" placeholder="Search settings and fields" aria-label="Search settings">
+      <kbd>⌘K</kbd>
+    </div>
+
+    <div class="group">
+      <span>Layout</span>
+      <a href="#">Pages<span class="num">4</span></a>
+      <a href="#">Shortcuts</a>
+      <a href="#">Rules<span class="num">3</span></a>
+    </div>
+
+    <div class="group">
+      <span>Widgets &amp; data</span>
+      <a href="#">Weather</a>
+      <a href="#">Ping</a>
+      <a href="#">Stocks</a>
+      <a href="#">Calendars</a>
+      <a href="#">Photos</a>
+      <a href="#">News feeds</a>
+      <a href="#">Cameras</a>
+    </div>
+
+    <div class="group">
+      <span>Connections</span>
+      <a href="#">Home Assistant</a>
+      <a href="#">MQTT<span class="dot"></span></a>
+      <a href="#">Discord</a>
+      <a href="#">Steam</a>
+      <a href="#">OBS Studio</a>
+      <a href="#">App console</a>
+    </div>
+
+    <div class="group">
+      <span>Device</span>
+      <a href="#">Display</a>
+      <a href="#" class="on">Night mode<span class="dot"></span></a>
+      <a href="#">OLED protection</a>
+      <a href="#">Page switching</a>
+      <a href="#">Kiosk</a>
+      <a href="#">Battery care</a>
+      <a href="#">Device batteries</a>
+      <a href="#">Phone mic</a>
+      <a href="#">Phone bridge</a>
+    </div>
+
+    <div class="group">
+      <span>AI agents</span>
+      <a href="#">Cursor sessions</a>
+      <a href="#">Pi sessions</a>
+      <a href="#">Gentle Shell</a>
+      <a href="#">Antigravity</a>
+      <a href="#">Permission prompts</a>
+      <a href="#">Quotas &amp; CodexBar</a>
+      <a href="#">llama-swap</a>
+    </div>
+
+    <div class="group">
+      <span>System</span>
+      <a href="#">Phone connection</a>
+      <a href="#">Phones</a>
+      <a href="#">Wi-Fi &amp; Tailscale</a>
+      <a href="#">Updates</a>
+      <a href="#">Webhooks</a>
+      <a href="#">Appearance</a>
+      <a href="#">Control Deck</a>
+      <a href="#">Advanced</a>
+    </div>
+  </aside>
+
+  <main>
+    <div class="crumb">Device <span style="opacity:.5">›</span> <b>Night mode</b></div>
+    <h2>Night mode</h2>
+    <p class="lead">Dims the screen on a schedule so the panel stops lighting the room at night. Changes apply to every page.</p>
+
+    <div class="note"><b>Each card is one row.</b> All 35 settings fit in about two screens. Open only the one you came for — the row keeps its state label visible when closed, so nothing is hidden behind a click to compare.</div>
+
+    <details class="card open pending" open>
+      <summary>
+        <span class="ttl">Schedule</span>
+        <span class="state">22:30 → 07:00, every day</span>
+        <span class="tag edit">edited</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div class="body">
+        <div class="field"><label>Dim from</label><input type="text" value="22:30"></div>
+        <div class="field"><label>Dim until</label><input type="text" value="07:00"></div>
+        <div class="field"><label>Brightness while dimmed</label><input type="text" value="12%"></div>
+        <div class="field"><label>Weekdays</label>
+          <div class="row"><span class="seg"><span class="on">Every day</span><span>Weekdays</span><span>Custom</span></span></div>
+        </div>
+        <div class="field full"><label class="row" style="font-weight:400;color:var(--text)"><span class="switch on"><span></span></span> Also hide the clock at night<span class="hint" style="margin-left:auto">Saves 4% battery per night</span></label></div>
+      </div>
+      <div class="cardfoot"><span>Saved to config.json · takes effect immediately</span><span class="spacer"></span><a class="link" href="#">Reset this card</a></div>
+    </details>
+
+    <details class="card">
+      <summary><span class="ttl">Idle dimming</span><span class="state">Off</span><span class="tag">off</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg></summary>
+    </details>
+
+    <details class="card">
+      <summary><span class="ttl">Screen off</span><span class="state">Never</span><span class="tag">off</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg></summary>
+    </details>
+
+    <div style="margin:22px 0 10px;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:700">Related</div>
+
+    <details class="card">
+      <summary><span class="ttl">Display</span><span class="state">AMOLED, accent teal, 60 Hz</span><span class="tag ok">configured</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg></summary>
+    </details>
+
+    <details class="card">
+      <summary><span class="ttl">OLED burn-in protection</span><span class="state">Pixel shift every 4 min · dim after 30 min</span><span class="tag ok">on</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg></summary>
+    </details>
+
+    <details class="card">
+      <summary><span class="ttl">Kiosk</span><span class="state">Not configured</span><span class="tag warn">needs setup</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg></summary>
+    </details>
+  </main>
+
+  <div class="rail">
+    <h3>On this page</h3>
+    <a href="#" class="on">Schedule</a>
+    <a href="#">Idle dimming</a>
+    <a href="#">Screen off</a>
+    <a href="#">Related</a>
+    <div style="height:20px"></div>
+    <h3>Shortcuts</h3>
+    <a href="#" style="border-left-color:transparent">All settings <kbd style="font:11px ui-monospace,Consolas,monospace;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 4px">⌘K</kbd></a>
+    <a href="#" style="border-left-color:transparent">Keyboard: <span style="color:var(--text)">?</span></a>
+  </div>
+</div>
+</body>
+</html>

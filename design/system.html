@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneBox — design system</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #fff; --panel-2: #f8f9fb; --line: #e3e6eb; --text: #14171c; --muted: #6b7280;
+    --accent: #0f9d8a; --accent-ink: #fff; --danger: #dc2626; --ok: #16a34a; --warn: #d97706;
+    --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.04);
+    color-scheme: light;
+  }
+  .dark {
+    --bg: #0c0e12; --panel: #14171d; --panel-2: #1a1e25; --line: #262b34; --text: #e8ecf1; --muted: #8a94a3;
+    --accent: #2dd4bf; --accent-ink: #062b26; --shadow: none;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: grid; grid-template-columns: 1fr 1fr; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  .pane { background: var(--bg); color: var(--text); padding: 28px 32px 48px; min-height: 1180px; }
+  .pane h1 { font-size: 17px; font-weight: 650; margin: 0 0 2px; }
+  .pane .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 22px; }
+  h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 26px 0 10px; }
+  h2:first-of-type { margin-top: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 18px 20px; margin-bottom: 14px; }
+  .card h3 { font-size: 16px; margin: 0 0 14px; }
+  .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .sw { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
+  .sw i { display: block; height: 40px; }
+  .sw b, .sw code { display: block; padding: 5px 7px; font-size: 11px; }
+  .sw b { font-weight: 600; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  .sw code { color: var(--muted); border-top: 1px solid var(--line); padding-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  td { padding: 5px 0; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { color: var(--muted); width: 44%; }
+  code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11.5px; }
+  .type div { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .type div:last-child { border-bottom: 0; }
+  .type small { color: var(--muted); font-size: 11px; display: block; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--line); background: var(--panel); padding: 7px 14px; border-radius: 9px; color: var(--text); font: inherit; cursor: pointer; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  .btn.danger { color: var(--danger); background: transparent; border-color: transparent; }
+  .btn.sm { padding: 4px 9px; font-size: 12.5px; border-radius: 7px; }
+  .btn:disabled { opacity: .45; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .field label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .field .hint { font-size: 12px; color: var(--muted); }
+  input[type=text], select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); font: inherit; outline: none; }
+  input[type=text]:focus, select:focus { border-color: var(--accent); }
+  .switch { position: relative; width: 40px; height: 22px; flex: 0 0 40px; display: inline-block; }
+  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 99px; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; background: #fff; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  .switch.on span { background: var(--accent); }
+  .switch.on span::after { left: 21px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg span { padding: 6px 13px; font-size: 13px; }
+  .seg span.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); display: inline-flex; gap: 6px; align-items: center; }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.on i { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .nav { display: flex; flex-direction: column; gap: 2px; max-width: 170px; }
+  .nav a { padding: 8px 12px; border-radius: 8px; color: var(--text); text-decoration: none; border: 1px solid transparent; }
+  .nav a.on { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); font-weight: 650; }
+  .radius span { display: inline-flex; align-items: center; justify-content: center; width: 54px; height: 44px; background: var(--panel-2); border: 1px solid var(--line); font-size: 11px; color: var(--muted); margin-right: 8px; }
+  .space i { display: inline-block; background: color-mix(in srgb, var(--accent) 30%, transparent); border: 1px solid var(--accent); height: 14px; margin-right: 10px; vertical-align: middle; }
+  .caps { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+</style>
+</head>
+<body>
+
+<div class="pane">
+  <h1>PhoneBox — design system</h1>
+  <div class="sub">Settings panel, light (default) · from agent/PhoneBox.Agent/settings.html</div>
+
+  <h2>Surfaces &amp; text</h2>
+  <div class="card">
+    <div class="swatches">
+      <div class="sw"><i style="background:#f4f5f7"></i><b>--bg</b><code>#f4f5f7</code></div>
+      <div class="sw"><i style="background:#fff"></i><b>--panel</b><code>#ffffff</code></div>
+      <div class="sw"><i style="background:#f8f9fb"></i><b>--panel-2</b><code>#f8f9fb</code></div>
+      <div class="sw"><i style="background:#e3e6eb"></i><b>--line</b><code>#e3e6eb</code></div>
+      <div class="sw"><i style="background:#14171c"></i><b>--text</b><code>#14171c</code></div>
+      <div class="sw"><i style="background:#6b7280"></i><b>--muted</b><code>#6b7280</code></div>
+      <div class="sw"><i style="background:#0f9d8a"></i><b>--accent</b><code>#0f9d8a</code></div>
+      <div class="sw"><i style="background:#dc2626"></i><b>--danger</b><code>#dc2626</code></div>
+      <div class="sw"><i style="background:#16a34a"></i><b>--ok</b><code>#16a34a</code></div>
+      <div class="sw"><i style="background:#d97706"></i><b>--warn</b><code>#d97706</code></div>
+      <div class="sw"><i style="background:#fff"></i><b>--accent-ink</b><code>#ffffff</code></div>
+      <div class="sw"><i style="background:var(--panel);box-shadow:inset 0 0 0 1px var(--line)"></i><b>--shadow</b><code>2px 16px</code></div>
+    </div>
+  </div>
+
+  <h2>Type</h2>
+  <div class="card type">
+    <div><div style="font-size:20px;margin:0 0 2px">Section title</div><small>h2 · 20px · margin 0 0 4px</small></div>
+    <div><div style="font-size:16px;font-weight:600;margin:8px 0 0">Card title</div><small>h3 · 16px · margin 0 0 14px</small></div>
+    <div style="padding-top:8px"><div style="color:var(--muted)">Section lead, clamped to two lines until clicked.</div><small>lead · --muted · margin 0 0 18px</small></div>
+    <div><div>Body copy carries information at the default size.</div><small>body · 14px/1.45 Segoe UI</small></div>
+    <div><div style="font-size:12.5px;font-weight:600;color:var(--muted)">Field label</div><small>label · 12.5px · 600 · --muted</small></div>
+    <div><div style="font-size:12px;color:var(--muted)">Hint under the control</div><small>hint · 12px · --muted</small></div>
+    <div><div class="caps">Group heading</div><small>caps · 11px · 700 · .06em</small></div>
+  </div>
+
+  <h2>Components</h2>
+  <div class="card">
+    <h3>Actions</h3>
+    <div class="row">
+      <button class="btn primary">Save</button>
+      <button class="btn">Revert</button>
+      <button class="btn sm">Small</button>
+      <button class="btn danger">Delete all</button>
+      <button class="btn" disabled>Disabled</button>
+    </div>
+    <h3 style="margin-top:18px">Fields</h3>
+    <div class="field"><label>Host</label><input type="text" value="192.168.1.24"></div>
+    <div class="field"><label>Interval</label><select><option>30 seconds</option></select><span class="hint">How often the widget refreshes.</span></div>
+    <h3 style="margin-top:18px">States</h3>
+    <div class="row">
+      <span class="switch on"><span></span></span>
+      <span class="switch"><span></span></span>
+      <div class="seg"><span class="on">Light</span><span>Dark</span><span>System</span></div>
+      <span class="pill on"><i></i>Phone connected</span>
+      <span class="pill"><i></i>Phone offline</span>
+    </div>
+  </div>
+
+  <h2>Navigation</h2>
+  <div class="card">
+    <div class="nav">
+      <a href="#" class="on">Pages</a><a href="#">Shortcuts</a><a href="#">Rules</a>
+      <a href="#">Webhooks</a><a href="#">General</a><a href="#">Advanced</a>
+    </div>
+  </div>
+
+  <h2>Radius</h2>
+  <div class="card radius">
+    <span style="border-radius:16px">16</span><span style="border-radius:9px">9</span>
+    <span style="border-radius:8px">8</span><span style="border-radius:6px">6</span>
+    <span style="border-radius:99px">99</span>
+  </div>
+
+  <h2>Space</h2>
+  <div class="card space">
+    <div style="margin-bottom:8px"><i style="width:5px"></i><code>5px</code> field gap</div>
+    <div style="margin-bottom:8px"><i style="width:14px"></i><code>14px</code> card gap</div>
+    <div style="margin-bottom:8px"><i style="width:16px"></i><code>16px</code> grid gap</div>
+    <div style="margin-bottom:8px"><i style="width:24px"></i><code>24px</code> layout gap</div>
+    <div><i style="width:76px"></i><code>76px</code> sticky nav offset</div>
+  </div>
+</div>
+
+<div class="pane dark">
+  <h1>PhoneBox — design system</h1>
+  <div class="sub">Settings panel, dark (prefers-color-scheme: dark) · and the always-dark phone app</div>
+
+  <h2>Surfaces &amp; text</h2>
+  <div class="card">
+    <div class="swatches">
+      <div class="sw"><i style="background:#0c0e12"></i><b>--bg</b><code>#0c0e12</code></div>
+      <div class="sw"><i style="background:#14171d"></i><b>--panel</b><code>#14171d</code></div>
+      <div class="sw"><i style="background:#1a1e25"></i><b>--panel-2</b><code>#1a1e25</code></div>
+      <div class="sw"><i style="background:#262b34"></i><b>--line</b><code>#262b34</code></div>
+      <div class="sw"><i style="background:#e8ecf1"></i><b>--text</b><code>#e8ecf1</code></div>
+      <div class="sw"><i style="background:#8a94a3"></i><b>--muted</b><code>#8a94a3</code></div>
+      <div class="sw"><i style="background:#2dd4bf"></i><b>--accent</b><code>#2dd4bf</code></div>
+      <div class="sw"><i style="background:#062b26"></i><b>--accent-ink</b><code>#062b26</code></div>
+    </div>
+  </div>
+
+  <h2>Phone app (always dark)</h2>
+  <div class="card">
+    <div class="swatches">
+      <div class="sw"><i style="background:#06080b"></i><b>--bg</b><code>#06080b</code></div>
+      <div class="sw"><i style="background:rgba(255,255,255,.045)"></i><b>--card</b><code>.045</code></div>
+      <div class="sw"><i style="background:#eef2f6"></i><b>--text</b><code>#eef2f6</code></div>
+      <div class="sw"><i style="background:#5b6472"></i><b>--dim</b><code>#5b6472</code></div>
+      <div class="sw"><i style="background:#84cc16"></i><b>--gpu</b><code>#84cc16</code></div>
+      <div class="sw"><i style="background:#a78bfa"></i><b>--ram</b><code>#a78bfa</code></div>
+      <div class="sw"><i style="background:#f59e0b"></i><b>--net</b><code>#f59e0b</code></div>
+      <div class="sw"><i style="background:#60a5fa"></i><b>--up</b><code>#60a5fa</code></div>
+    </div>
+  </div>
+
+  <h2>Components</h2>
+  <div class="card">
+    <h3>Actions</h3>
+    <div class="row">
+      <button class="btn primary">Save</button>
+      <button class="btn">Revert</button>
+      <button class="btn sm">Small</button>
+      <button class="btn danger">Delete all</button>
+    </div>
+    <h3 style="margin-top:18px">Fields</h3>
+    <div class="field"><label>Host</label><input type="text" value="192.168.1.24"></div>
+    <h3 style="margin-top:18px">States</h3>
+    <div class="row">
+      <span class="switch on"><span></span></span>
+      <span class="switch"><span></span></span>
+      <div class="seg"><span class="on">Light</span><span>Dark</span><span>System</span></div>
+      <span class="pill on"><i></i>Phone connected</span>
+    </div>
+  </div>
+
+  <h2>Navigation</h2>
+  <div class="card">
+    <div class="nav">
+      <a href="#" class="on">Pages</a><a href="#">Shortcuts</a><a href="#">Rules</a>
+      <a href="#">Webhooks</a><a href="#">General</a><a href="#">Advanced</a>
+    </div>
+  </div>
+
+  <h2>Elevation</h2>
+  <div class="card">
+    <table>
+      <tr><td><code>--shadow</code></td><td><code>none</code> in dark mode; borders carry separation</td></tr>
+      <tr><td>focus</td><td><code>border-color: var(--accent)</code></td></tr>
+      <tr><td>motion</td><td>reduced to <code>.001ms</code> under <code>prefers-reduced-motion</code></td></tr>
+      <tr><td>touch</td><td>44px targets under <code>pointer: coarse</code></td></tr>
+    </table>
+  </div>
+</div>
+
+</body>
+</html>

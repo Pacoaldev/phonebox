@@ -1,0 +1,27 @@
+{
+  "title": "PhoneBox settings — reorganisation",
+  "brief": "The settings panel grew to 38 cards. Six nav items hide everything under one endless General section (14 292 px tall). Reorganise it so any setting is findable in one or two actions. Three structural directions.",
+  "artboards": [
+    {
+      "file": "01-grouped-sidebar.html",
+      "title": "Grouped sidebar + compact rows",
+      "tradeoff": "Cheapest to implement on the current page: one nav is replaced by seven labelled groups, every card becomes a one-row accordion with a visible state label, and a search field filters all of them. Keeps today's single-page scrolling model.",
+      "width": 1440,
+      "height": 940
+    },
+    {
+      "file": "02-search-first.html",
+      "title": "Search-first directory + command palette",
+      "tradeoff": "Fastest for someone who knows the name of the setting: search reaches titles, helpers and field labels, ⌘K opens a palette from anywhere, plus a Recently changed and Needs attention block. Costs a new landing view and an index of every field.",
+      "width": 1440,
+      "height": 940
+    },
+    {
+      "file": "03-index-detail.html",
+      "title": "Index and detail, no long scroll",
+      "tradeoff": "Strongest against the 14 000 px scroll: the index never leaves the screen and only one setting is open at a time, with its own footer and a Where this is used table. Costs the most work, because every card has to become a standalone view with its own dirty state.",
+      "width": 1440,
+      "height": 940
+    }
+  ]
+}
