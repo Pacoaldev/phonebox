@@ -79,6 +79,13 @@ cd android
 .\gradlew.bat lintDebug assembleDebug
 ```
 
+To build the panel and put it on the connected phone, keeping the app's data:
+```powershell
+.\scripts\dev-apk.ps1   # -Serial <id> picks a phone when several are connected, -SkipBuild reuses the last build
+```
+Without a signing key configured that build is debug-signed, so the phone only accepts builds made here: the update
+button in Settings installs a release APK signed with the CI key, and Android refuses to replace an app whose signature
+differs. Uninstall the app once (`adb uninstall net.oxog.phonebox.deskpanel`) to switch back to release builds.
 Run the Windows agent from the repository root:
 
 ```powershell
