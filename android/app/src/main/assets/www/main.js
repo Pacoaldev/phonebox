@@ -3524,8 +3524,18 @@ export async function poll() {
 const PULSING = '.sess.busy, .sess.shell, .sess.waiting, .obs-pill.on, .w-onair.on, .dc-mic.on, .radio-card.is-playing, .ls-dot.on';
 const pulseShown = (el) => { if (el.closest('.stack-item:not(.active)')) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; };
 let beatN = 0;
+// A rect read forces a layout. Probing the pulsing elements on every 250 ms tick costs the panel a reflow four times a
+// second, so probe once a second and step the classes on every tick. Matching a selector does not force a layout, so the
+// two things that decide whether a probe can see a pulse at all — how many pulses exist and which stack card is the shown
+// one — are compared on every tick and probe at once when they change: a pulse starts on time either way.
+let pulseSeen = false, pulseProbedAt = -Infinity, pulseCount = -1, pulseCard = null;
 function beat() {
-  if (![...document.querySelectorAll(PULSING)].some(pulseShown)) return;
+  const found = document.querySelectorAll(PULSING);
+  const card = document.querySelector('.stack-item.active');
+  const at = performance.now();
+  if (found.length !== pulseCount || card !== pulseCard) { pulseCount = found.length; pulseCard = card; pulseProbedAt = -Infinity; }
+  if (at - pulseProbedAt >= 1000) { pulseProbedAt = at; pulseSeen = [...found].some(pulseShown); }
+  if (!pulseSeen) return;
   beatN++;
   const cl = document.documentElement.classList;
   for (const n of [2, 3, 4]) cl.toggle('beat-' + n, Math.floor(beatN / n) % 2 === 1);
