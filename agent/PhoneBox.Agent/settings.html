@@ -200,6 +200,8 @@ table.items td.val { font-family: Consolas, monospace; font-size: 12px; max-widt
   border: 2px solid color-mix(in srgb, var(--k) 45%, transparent); user-select: none;
 }
 .key .ki { font-size: 26px; line-height: 1; }
+/* the picture the user uploaded for the key, in place of the emoji, at the emoji's own size */
+.key .ki img { width: 1em; height: 1em; object-fit: contain; display: block; }
 .key .kl { font-size: 12.5px; font-weight: 500; max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .key.sel { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
 .key.add { background: transparent; color: var(--muted); border: 2px dashed var(--line); }
@@ -437,6 +439,8 @@ h2 { font-size: 24px; font-weight: 700; letter-spacing: -.01em; margin-bottom: 6
 nav { gap: 4px; }
 nav a { display: flex; align-items: center; gap: 10px; color: var(--muted); font-weight: 500; }
 nav a::before { content: ""; width: 18px; height: 18px; flex: none; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
+/* a setting row is a name and a value: the icon box above belongs to the links back to the old sections only */
+nav a[href^="#s/"]::before { content: none; }
 nav a:hover { color: var(--text); }
 nav a.on { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--text); font-weight: 650; box-shadow: none; }
 nav a.on::before { color: var(--accent); }
@@ -444,10 +448,14 @@ nav a.on::before { color: var(--accent); }
 .ptab.on .pt-num { color: var(--accent); font-weight: 700; }
 /* settings index: the whole list stays on screen while one setting is open */
 .layout { grid-template-columns: 288px minmax(0, 1fr); }
+/* the index is taller than the window: it scrolls inside its column, so opening a setting keeps the list where it was */
+/* the column starts under the sticky header and ends at the window's bottom edge; --hdr-h is the header's measured
+   height, so a taller header on a touch screen pushes the list down instead of covering it */
+#nav { position: sticky; top: var(--hdr-h, 61px); align-self: start; max-height: calc(100vh - var(--hdr-h, 61px) - 24px); overflow-y: auto; overscroll-behavior: contain; }
 .idx-filter { position: relative; margin-bottom: 12px; }
-.idx-filter input { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px 7px 30px; font-size: 13px; }
+.idx-filter input { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; padding-inline-start: 30px; font-size: 13px; }
 .idx-filter input:focus { border-color: var(--accent); }
-.idx-filter .ico { position: absolute; left: 9px; top: 8px; width: 14px; height: 14px; color: var(--muted); }
+.idx-filter .ico { position: absolute; inset-inline-start: 9px; top: 8px; width: 14px; height: 14px; color: var(--muted); }
 .idx-group { margin-bottom: 12px; }
 .idx-title, .idx-sub { display: block; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 700; padding: 0 10px 3px; }
 .idx-group a { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 13px; }
@@ -464,6 +472,8 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
 .idx-rest a.on { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); font-weight: 650; }
 #idxEmpty { color: var(--muted); font-size: 12.5px; padding: 2px 10px 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #idxEmpty[hidden] { display: none; }
+/* a card this system does not have takes its row with it, so the list offers only what opens here */
+#nav a.idx-off { display: none; }
 #crumb { color: var(--muted); font-size: 12.5px; margin: 0 0 6px; }
 #crumb[hidden] { display: none; }
 #crumb b { color: var(--text); font-weight: 600; }
@@ -509,6 +519,7 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
 
 @media (max-width: 800px) {
   .layout { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  #nav { position: static; top: auto; max-height: 45vh; overflow-y: auto; }
   nav { position: static; flex-direction: column; overflow-y: auto; max-height: 45vh; }
   .grid2 { grid-template-columns: 1fr; }
   .deck { --cols: 3 !important; }
@@ -531,7 +542,7 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
 </header>
 
 <div class="layout">
-  <nav id="nav" aria-label="Settings">
+  <nav id="nav" aria-label="Settings" data-i18n-aria="s.idx.nav">
     <div class="idx-filter">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input type="search" id="idxFilter" data-i18n-placeholder="s.idx.filter" data-i18n-title="s.idx.filter" placeholder="Filter settings" title="Filter settings">
@@ -796,6 +807,17 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
         </div>
       </div>
 
+      <div class="card" data-status="slack.enabled" data-area="connections">
+        <h3 data-i18n="s.slack.title">Slack</h3>
+        <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="slack.enabled" aria-labelledby="slackEnabledLabel"><span></span></label> <span id="slackEnabledLabel" data-i18n="s.slack.enable">Connect Slack (for the Slack widget)</span></div>
+        <p class="hint" style="margin:0 0 12px" data-i18n="s.slack.hint">Create a Slack app of your own from the manifest in docs/SLACK.md, install it to your workspace and paste its User OAuth Token (it starts with xoxp-). The token is write-only: this page never shows it again. It stays on this computer, goes only to slack.com and never to the phone or the log. Step by step: docs/SLACK.md.</p>
+        <div class="grid2">
+          <div class="field"><label for="slackToken" data-i18n="s.slack.token">User OAuth Token</label><input id="slackToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="xoxp-…">
+            <button class="btn sm" id="slackTokenRemove" data-i18n="s.slack.removeToken" hidden>Remove the saved token</button></div>
+        </div>
+        <p id="slackScopes" hidden role="status" style="margin:8px 0 0;font-size:13px;color:var(--warn)"></p>
+      </div>
+
       <div class="card" data-status="obs.enabled" data-area="connections">
         <h3 data-i18n="s.obs.title">OBS Studio</h3>
         <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="obs.enabled"><span></span></label> <span data-i18n-html="s.obs.enable">Connect to OBS (for the <b>OBS</b> widget, the On air widget and rules)</span></div>
@@ -999,7 +1021,7 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
         <div class="field" style="max-width:420px"><label data-i18n="s.llamaswap.refresh" for="llamaSwapRefresh">Refresh every (seconds)</label><input id="llamaSwapRefresh" type="number" min="10" max="3600" data-bind="llamaSwap.refreshSeconds" data-type="int"></div>
       </div>
 
-      <div class="card" data-status="claude.phoneApprovals" data-area="ai">
+      <div class="card" data-area="ai">
         <h3 data-i18n="s.approvals.title">AI coding agent permission prompts</h3>
         <p class="hint" style="margin:0 0 12px" data-i18n-html="s.approvals.hint">When Codex or Claude Code asks for permission, the phone shows the request with <b>Allow</b> and <b>Deny</b>. Install the hook for each agent you use; existing hook files are preserved and backed up.</p>
         <div class="row" style="margin-bottom:8px"><b style="min-width:92px" data-i18n="s.approvals.codex">Codex</b><button class="btn" id="codexHookBtn" data-i18n="s.claude.installHook">Install hook</button><span class="hint" id="codexHookState"></span></div>
@@ -3220,6 +3242,30 @@ $('mqttPassword').oninput = () => {
   changed();
 };
 $('mqttPasswordRemove').onclick = () => { cfg.mqtt.password = ''; $('mqttPassword').value = ''; renderMqtt(); changed(); };
+// Slack: the token is write-only like the MQTT password ("tokenSet" instead); "Remove" sends an empty one
+function renderSlack() {
+  const saved = !!cfg.slack.tokenSet && cfg.slack.token !== '';
+  $('slackToken').value = typeof cfg.slack.token === 'string' ? cfg.slack.token : '';
+  $('slackToken').placeholder = saved ? '••••••••' : 'xoxp-…';
+  $('slackTokenRemove').hidden = !saved;
+}
+$('slackToken').oninput = () => {
+  if ($('slackToken').value) cfg.slack.token = $('slackToken').value;
+  // emptied again: the stored one stays, unless it was removed first (Remove is hidden then) and stays removed
+  else if (cfg.slack.tokenSet && $('slackTokenRemove').hidden) cfg.slack.token = '';
+  else delete cfg.slack.token;
+  changed();
+};
+$('slackTokenRemove').onclick = () => { cfg.slack.token = ''; $('slackToken').value = ''; renderSlack(); changed(); };
+// a token with scopes outside the manifest: the agent lists them in /api/slack/scopes (local only) once it has asked Slack about the token
+async function renderSlackScopes() {
+  if (document.hidden || !cfg?.slack) return;
+  let extra = [];
+  try { if (cfg.slack.enabled) extra = (await (await fetch('/api/slack/scopes', { cache: 'no-store' })).json())?.extraScopes || []; } catch (_) {}
+  $('slackScopes').textContent = extra.length ? t('s.slack.extraScopes', { scopes: extra.join(', ') }) : '';
+  $('slackScopes').hidden = !extra.length;
+}
+setInterval(renderSlackScopes, 10000);
 const mqttError = (kind) => t('s.mqtt.err.' + (['dns', 'refused', 'timeout'].includes(kind) ? 'network' : ['tls', 'auth', 'config'].includes(kind) ? kind : 'other'));
 let mqttTestedAt = 0;
 $('mqttTest').onclick = async () => {
@@ -3268,7 +3314,7 @@ for (const id of ['phoneMicSetup']) {
       const r = await (await fetch(b.dataset.setup, { method: 'POST' })).json();
       out.textContent = r.message;
       // reloaded only when nothing was changed while Set up ran: those edits stay, and saving them reports the conflict
-      if (r.ok && JSON.stringify(cfg) === saved) { await load(); $(id + 'State').textContent = r.message; }
+      if (r.ok && JSON.stringify(cfg) === saved) { await load({ keepView: true }); $(id + 'State').textContent = r.message; }
     } catch (_) { out.textContent = t('s.phoneMic.setupFailed'); }
     b.disabled = false;
   };
@@ -3529,11 +3575,16 @@ function renderClaudeHookTargets(targets) {
   const box = $('claudeHookTargets');
   box.hidden = targets.length < 2;
   if (box.hidden) return;
-  const state = (x) => !x.exists ? t('s.claude.hookTargetMissing') : x.installed ? '✓' : t('s.claude.notInstalled');
+  // a stopped distro's file is not read (that would start the distro), so it says so instead of a ✓
+  const state = (x) => !x.exists ? t('s.claude.hookTargetMissing') : x.running === false ? t('s.claude.hookTargetStopped')
+    : x.installed ? '✓' : t('s.claude.notInstalled');
   box.replaceChildren(h('div', {}, t('s.claude.hookTargets')),
     h('ul', { style: 'margin:4px 0 6px;padding-left:18px' }, ...targets.map((x) => h('li', {},
       x.label ? x.label + ' · ' : '', h('code', {}, x.path), ' — ', state(x)))),
-    h('div', {}, t('s.claude.hookRemoveFirst')));
+    // the note is about the extra accounts; WSL distros' files are remembered, so Remove still finds them
+    targets.some((x, i) => i > 0 && !x.wsl) ? h('div', {}, t('s.claude.hookRemoveFirst')) : '',
+    // with WSL's default NAT networking the hooks cannot reach the agent on 127.0.0.1
+    targets.some((x) => x.wsl) ? h('div', {}, t('s.claude.wslHookHint')) : '');
 }
 // Extra Claude Code accounts: blank rows are dropped by the agent when saving
 function renderClaudeDirs() {
@@ -3833,14 +3884,103 @@ function dragSort(el, arr, done) {
 }
 
 // ---------------------------------------------------------------- shortcuts
+// The picture the user uploaded for each shortcut, by id: its card shows it instead of the emoji, as the phone's key
+// already does. Asked for once and kept — fetch(), not an <img src>, because most shortcuts have no upload at all and a
+// 404 from an <img> would log a console error — and dropped when an upload is added or removed, or the settings reload.
+const deckPics = new Map(); // id -> { url } once it arrived, absent while in flight, { none: true } when there is no upload
+// Which shortcuts have an upload, from the agent's own answer (/api/config's iconUpload, the fact the phone's own keys
+// read): a shortcut without one is not asked for at all, so the browser logs no 404 for it on every load, save, Revert
+// and Apply JSON. Kept with the pictures, and dropped with them when the settings are re-read.
+let deckUploads = null; // promise of a Map id -> bool; undefined when the agent could not say, and every card asks
+function forgetDeckPics() {
+  for (const p of deckPics.values()) if (p.url) URL.revokeObjectURL(p.url);
+  deckPics.clear();
+  deckUploads = null;
+}
+function forgetDeckPic(id) {
+  const p = deckPics.get(id);
+  if (p?.url) URL.revokeObjectURL(p.url);
+  deckPics.delete(id);
+  deckUploads = null; // this shortcut's upload just changed: the list is stale
+}
+/** The agent's shortcuts that have an upload, asked for once per settings read. */
+function deckUploadsKnown() {
+  deckUploads ??= fetch('/api/config')
+    .then(async (res) => {
+      if (!res.ok) return undefined;
+      const j = await res.json().catch(() => null);
+      const list = j?.config?.shortcuts;
+      return Array.isArray(list) ? new Map(list.map((x) => [x.id, x.iconUpload === true])) : undefined;
+    })
+    .catch(() => undefined);
+  return deckUploads;
+}
+/** Puts a card's uploaded picture in place, and the emoji back when the browser cannot decode what the agent sent: a
+ *  damaged file or an SVG it refuses still arrives as a 200, and every later render would show the broken glyph. */
+function paintDeckPicture(ki, s, url) {
+  const img = h('img', { src: url, alt: '', onerror: () => {
+    URL.revokeObjectURL(url);
+    // the emoji goes back only into a card this image still fills: an error arrives late, and a repaint puts the next
+    // picture in the same element, where the error of the picture it replaced must not take its place
+    if (img.parentNode === ki) ki.replaceChildren(rich(s.icon || '•'));
+    // the absence is recorded only while the entry still belongs to this picture: a picture replaced, removed or
+    // reloaded meanwhile has its own entry (or one still on its way), which must keep it
+    if (deckPics.get(s.id)?.url !== url) return;
+    deckPics.set(s.id, { none: true });
+  } });
+  ki.replaceChildren(img);
+}
+/** Fills a card's .ki with the shortcut's emoji, and then with its uploaded picture when the agent has one. */
+function paintDeckIcon(ki, s) {
+  ki.replaceChildren(rich(s.icon || '•'));
+  if (!s.id) return;
+  const known = deckPics.get(s.id);
+  if (known) {
+    if (known.url) paintDeckPicture(ki, s, known.url);
+    else if (known.waiting) known.waiting.add(ki); // rebuilt while the picture was on its way: paint this one too
+    return;
+  }
+  const mine = { waiting: new Set([ki]) };
+  deckPics.set(s.id, mine);
+  const paint = (url) => { for (const k of mine.waiting) if (k.isConnected) paintDeckPicture(k, s, url); };
+  // only a shortcut the agent says has an upload is asked for: a request for one that has none is a 404 it answers, and
+  // the browser logs it, on every render. An agent that cannot say leaves the grid asking as it did before.
+  deckUploadsKnown().then((uploads) => {
+    if (deckPics.get(s.id) !== mine) return; // replaced or removed while this was in flight
+    if (uploads?.get(s.id) === false) { deckPics.set(s.id, { none: true }); return; }
+    // upload=true: only a picture the user chose replaces the emoji here; a program's own icon never does
+    return fetch(`/api/shortcuts/icon?id=${encodeURIComponent(s.id)}&upload=true`).then(async (res) => {
+      if (deckPics.get(s.id) !== mine) return; // replaced or removed while this was in flight
+      if (!res.ok) {
+        // a 404 is the agent saying this key has no upload; any other status may pass, so the next card asks again
+        if (res.status === 404) deckPics.set(s.id, { none: true }); else deckPics.delete(s.id);
+        return;
+      }
+      const url = URL.createObjectURL(await res.blob());
+      if (deckPics.get(s.id) !== mine) { URL.revokeObjectURL(url); return; }
+      deckPics.set(s.id, { url });
+      paint(url);
+    }).catch(() => { if (deckPics.get(s.id) === mine) deckPics.delete(s.id); });
+  });
+}
+/** Repaints one shortcut's card after its icon was uploaded or removed, without rebuilding the grid (and losing focus). */
+function repaintDeckIcon(id) {
+  const i = cfg.shortcuts.findIndex((x) => x.id === id);
+  const k = i < 0 ? null : $('deck').querySelectorAll('.key:not(.add)')[i];
+  if (!k) return;
+  forgetDeckPic(id);
+  paintDeckIcon(k.querySelector('.ki'), cfg.shortcuts[i]);
+}
 function renderDeck() {
   const deck = $('deck');
   deck.style.setProperty('--cols', deckCols());
   deck.textContent = '';
   cfg.shortcuts.forEach((s, i) => {
+    const ki = h('span', { class: 'ki' }, rich(s.icon || '•'));
+    paintDeckIcon(ki, s);
     const k = h('div', { class: 'key' + (i === selKey ? ' sel' : ''), draggable: 'true', 'data-i': i, style: { '--k': s.color || '#6b7280' },
       onclick: () => { selKey = i; renderDeck(); } },
-      h('span', { class: 'ki' }, rich(s.icon || '•')), h('span', { class: 'kl' }, s.label || '(untitled)'));
+      ki, h('span', { class: 'kl' }, s.label || '(untitled)'));
     k.style.setProperty('--k', s.color || '#6b7280');
     dragSort(k, cfg.shortcuts, (from, to) => { selKey = to; renderDeck(); changed(); });
     deck.append(k);
@@ -3951,6 +4091,7 @@ function customIconField(s) {
         if (!res.ok) throw new Error(j.error || t('s.k.uploadFailed'));
         if (j.version) cfgVersion = j.version;
         toast(t('s.k.iconUploaded'));
+        repaintDeckIcon(s.id);
       } catch (err) { toast(err.message, true); }
       refresh();
     } });
@@ -3967,6 +4108,7 @@ function customIconField(s) {
           if (!res.ok) throw new Error(j.error || t('s.k.removeFailed'));
           if (j.version) cfgVersion = j.version;
           toast(t('s.k.iconRemoved'));
+          repaintDeckIcon(s.id);
         } catch (err) { toast(err.message, true); }
         refresh();
       } }, t('s.k.remove'))),
@@ -4077,7 +4219,8 @@ function renderDeckKeysOnly() {
     const k = keys[i];
     if (!k) return;
     k.style.setProperty('--k', s.color || '#6b7280');
-    k.querySelector('.ki').replaceChildren(rich(s.icon || '•'));
+    // the emoji is the fallback: a card whose uploaded picture arrived keeps the picture
+    if (!deckPics.get(s.id)?.url) k.querySelector('.ki').replaceChildren(rich(s.icon || '•'));
     k.querySelector('.kl').textContent = s.label || '(untitled)';
   });
 }
@@ -4147,11 +4290,25 @@ function renderControlSettings() {
     const b=e.currentTarget;b.disabled=true;try{await fn();}catch(error){toast(error.message,true);}finally{b.disabled=false;}
   }},text);
   root.replaceChildren(h('h3',{},'Control Deck'),h('p',{class:'hint'},t('s.cd.lead')));
+  // Listen to PC audio: which output is captured. A saved output that is not connected stays listed and selected.
+  const listenTo=h('select',{'aria-label':t('s.cd.listenDevice'),onchange:e=>{c.listenDevice=e.target.value;changed();}});
+  // outputs is null while the computer's outputs are not known (loading, a failed read, audio unavailable)
+  const listenFill=(outputs)=>{
+    const cur=c.listenDevice || '';
+    const list=[['',t('s.cd.listenDefault')],...(outputs || []).map(d=>[d.id,d.name])];
+    if(cur && !outputs?.some(d=>d.id===cur))list.push([cur,outputs ? cur+tc(' (not connected)') : cur]);
+    listenTo.replaceChildren(...list.map(([value,text])=>h('option',{value,selected:value===cur},text)));
+  };
+  // only Windows can pick; the section is rebuilt when the computer's system is known
+  const listenField=h('div',{class:'field',hidden:osName!=='windows'},h('label',{},t('s.cd.listenDevice')),listenTo);
+  listenFill(null);
+  if(osName==='windows')fetch('/api/controls/state').then(r=>r.ok?r.json():null)
+    .then(d=>d?.audio?.available && listenFill(d.audio.devices.filter(x=>x.direction==='output'))).catch(()=>{});
   // Linux has its own listening switch (linuxListening): an old Windows-era "allowListening: true" is not taken as consent
   const listen = osName === 'linux'
     ? [field(t('s.cd.audio'),c,'linuxListening','checkbox'),h('p',{class:'hint'},t('s.cd.linuxListeningHint'))]
     : [field(t('s.cd.audio'),c,'allowListening','checkbox')];
-  root.append(...listen,field(t('s.cd.power'),c,'allowPower','checkbox'),field(t('s.cd.radioLogos'),c,'allowOnlineRadioLogos','checkbox'),
+  root.append(...listen,listenField,field(t('s.cd.power'),c,'allowPower','checkbox'),field(t('s.cd.radioLogos'),c,'allowOnlineRadioLogos','checkbox'),
     field(t('s.cd.linuxLevels'),c,'linuxLevels','checkbox'),h('p',{class:'hint'},t('s.cd.linuxLevelsHint')));
   // Spotify wants the redirect address when the app is created, before there is a Client ID: shown from the start (#914)
   const spotify=h('details',{id:'spotifyConn',ontoggle:()=>{spotifyOpen=spotify.open;}},h('summary',{},t('s.cd.spotifyConn')));
@@ -4583,6 +4740,7 @@ function applyLanguageUi(langPref) {
   if ($('advancedVersionLabel')) $('advancedVersionLabel').textContent = tc('Version');
   document.querySelector('[data-bind="adbPath"]').placeholder = tc('auto-detected');
   fitLeads(); // translated intros can be shorter or longer than the old text
+  measureHeader(); // and the header's buttons are words too
 }
 
 function bindLanguage() {
@@ -4607,7 +4765,7 @@ function bindLanguage() {
     renderCharge();
     if (typeof queuePreview === 'function') queuePreview();
     changed();
-    buildIndex(); route();
+    buildIndex({ keepView: true }); route({ keepView: true }); // a language is a new coat of paint on the same setting, not a move
   };
   if ($('langSel')) $('langSel').onchange = (e) => onPick(e.target.value);
   if ($('displayLangSel')) $('displayLangSel').onchange = (e) => onPick(e.target.value);
@@ -4647,6 +4805,8 @@ function bindForm() {
   });
   bindCodexBar();
   renderMqtt();
+  renderSlack();
+  renderSlackScopes();
   renderClaudeDirs();
   renderBridge();
   renderClaudeAnswers();
@@ -4727,6 +4887,11 @@ async function loadInfo() {
     $('deviceBatteriesCard').hidden = osName !== 'windows'; // the Corsair reader is Windows only
     $('followComputerLockOption').style.display = osName === 'macos' ? '' : 'none';
     $('bridgeCard').style.display = osName === 'macos' ? '' : 'none';
+    refreshIndexStatus(); // the index offers only the settings this system has, so it follows those three lines
+    // a setting that turned out not to exist here (the page opened it a moment ago, before detection) leaves an empty
+    // pane: open the first one its area does have, once, instead of on every refresh of this loop
+    const shown = document.body.classList.contains('solo') ? document.querySelector('#general .card:not(.solo-off)') : null;
+    if (shown && (shown.hidden || shown.style.display === 'none')) route();
     $('bridgeRefused').hidden = !(osName === 'macos' && i.bridgeRefused);
     $('adbFound').textContent = i.adb ? t('s.conn.adbFound', { path: i.adb }) : t('s.conn.adbNotFound') + ' — ' + ({ linux: 'sudo apt install adb', macos: 'brew install android-platform-tools' }[osName] || 'winget install Google.PlatformTools');
     $('appMissing').hidden = !(i.appMissing && i.appMissing.length);
@@ -4803,6 +4968,7 @@ function fillDefaults() {
     showSeconds: true, weekStart: 'monday', vibrate: true, finishToast: true, finishSound: false, approvalSound: false, finishSoundVolume: 70, volumeKeys: true, artTint: true, nightWhenUnreachable: false, unreachableNightDelayMin: 5, proximityWake: true, orientation: 'landscape', tabletRows: false, theme: 'default', accent: '#2dd4bf' })) cfg.display[k] ??= v;
   cfg.charge ??= { enabled: false, min: 50, max: 80, method: 'ha' };
   cfg.steam ??= { enabled: false };
+  cfg.slack ??= { enabled: false };
   cfg.stocks ??= [];
   cfg.workBuddy = { sessions: false, phoneApprovals: false, onlyWhenAway: false, timeoutSec: 90, ...cfg.workBuddy };
   // Pi and Gentle Shell ask through the same hook; the switches are what tells the two prompts apart
@@ -4810,7 +4976,7 @@ function fillDefaults() {
   cfg.gentleShell = { sessions: false, shareSessionTitles: false, phoneApprovals: false, ...cfg.gentleShell };
 }
 
-async function load() {
+async function load({ keepView = false } = {}) {
   // next to the settings page as ../panel/ (the agent serves the panel there, so does the web demo)
   if (!gridLib) gridLib = await import('../panel/grid.js');
   if (!catalogRaw) catalogRaw = await (await fetch('/api/catalog')).json();
@@ -4822,6 +4988,7 @@ async function load() {
   // in English that has display.language = "vi" would otherwise render every editor in English and never rebuild them
   if (window.PhoneBoxI18n) applyLanguageUi(cfg.display?.language || 'auto');
   else localizeCatalog();
+  forgetDeckPics(); // the settings were just re-read: an icon may have been uploaded or removed elsewhere
   renderPages(); renderDeck(); renderRules(); renderCalendars(); renderFeeds(); renderCameras(); renderConsole(); renderNetAdapters(); renderCharge(); bindForm();
   // the editors fill in the sections and fields they own (feeds, cameras, an action's "enabled", ...), so the
   // baseline is taken after they ran: otherwise a freshly loaded page already counts as unsaved, and Revert can never
@@ -4829,7 +4996,7 @@ async function load() {
   saved = JSON.stringify(cfg);
   changed(); loadInfo(); loadPhones();
   // the Appearance and Control Deck cards are drawn by their editors, so the index is rebuilt once they exist
-  buildIndex(); route();
+  buildIndex({ keepView }); route({ keepView });
 }
 
 // one save at a time: pressing Save or Ctrl/Cmd+S again while it runs joins the save in flight, and the busy
@@ -4863,13 +5030,13 @@ async function doSave() {
   }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { toast(j.error || t('s.couldNotSave'), true); return false; }
-  await load();
+  await load({ keepView: true }); // the settings were just read again: the same field stays under the pointer
   toast(t('s.savedToast'));
   return true;
 }
 
 $('save').onclick = save;
-$('revert').onclick = () => { cfg = JSON.parse(saved); renderPages(); renderDeck(); renderRules(); renderCalendars(); renderFeeds(); renderCameras(); renderConsole(); renderNetAdapters(); renderPhones(); renderCharge(); bindForm(); changed(); };
+$('revert').onclick = () => { cfg = JSON.parse(saved); forgetDeckPics(); renderPages(); renderDeck(); renderRules(); renderCalendars(); renderFeeds(); renderCameras(); renderConsole(); renderNetAdapters(); renderPhones(); renderCharge(); bindForm(); changed(); };
 // Over USB this also wakes the phone and brings the panel to the front (adb); over Wi-Fi the phone switches to the
 // page selected in the editor through the live stream.
 $('openPhone').onclick = async () => {
@@ -5039,6 +5206,7 @@ $('applyJson').onclick = () => {
     cfg = c;
     fillDefaults();
     $('jsonErr').textContent = '';
+    forgetDeckPics();
     renderPages(); renderDeck(); renderRules(); renderCalendars(); renderFeeds(); renderCameras(); renderConsole(); renderNetAdapters(); renderPhones(); renderCharge(); bindForm(); changed(); toast(t('s.jsonLoaded'));
   }
   catch (e) { $('jsonErr').textContent = e instanceof SyntaxError ? tc('Invalid settings JSON.') : e.message; }
@@ -5095,20 +5263,29 @@ function cardTitle(card) { return (card.querySelector('h3')?.textContent || '').
 
 // the one value a card can report while closed: a boolean reads as On/Off, a missing one as Not set, and a card with
 // no `data-status` says nothing rather than a guess
+// The only paths whose value an index row may print. A card states what it does, not every field it holds, so a path
+// such as mqtt.host stays quiet here however it was added: a boolean reads On or Off, and everything else needs a line
+// in this list. The test reads this list, so a new one is a deliberate change and not a row that leaked its value.
+const STATUS_VALUES = ['weather.city'];
 function statusText(card) {
   const path = card?.dataset.status;
   if (!path || !cfg) return '';
   const value = getPath(cfg, path);
   if (typeof value === 'boolean') return t(value ? 's.idx.on' : 's.idx.off');
+  if (!STATUS_VALUES.includes(path)) return '';
   if (value == null || value === '') return t('s.idx.unset');
   if (typeof value === 'object') return '';
   return String(value);
 }
 function refreshIndexStatus() {
   for (const a of document.querySelectorAll('#nav a[data-slug]')) {
+    const card = cardBySlug(a.dataset.slug);
+    // the same cards loadInfo hides per system keep their row out: `hidden` for two, an inline display for the third
+    a.classList.toggle('idx-off', !card || card.hidden || card.style.display === 'none');
     const st = a.querySelector('.st');
-    if (st) st.textContent = statusText(cardBySlug(a.dataset.slug));
+    if (st) st.textContent = statusText(card);
   }
+  filterIndex($('idxFilter')?.value || ''); // a value that just changed can decide whether its row still matches
 }
 function cardBySlug(slug) { return generalCards().find((c) => c.dataset.slug === slug) || null; }
 function areaTitle(id) { const area = AREAS.find((a) => a.id === id); return area ? t(area.key) : ''; }
@@ -5117,9 +5294,13 @@ function areaTitle(id) { const area = AREAS.find((a) => a.id === id); return are
 function currentRoute() {
   const parts = (location.hash || '#pages').slice(1).split('/').filter(Boolean);
   if (parts[0] !== 's') return { legacy: parts[0] || 'pages', area: '', slug: '' };
-  const area = parts[1] || 'layout';
-  const first = generalCards().find((c) => c.dataset.area === area);
-  return { legacy: '', area, slug: parts[2] || (area === 'layout' ? '' : (first?.dataset.slug || '')) };
+  const here = (c) => !c.hidden && c.style.display !== 'none';
+  // an area or a setting this build does not have, or one only another system has, opens what is here instead of an
+  // empty pane: a stale bookmark and a typed address behave the same as one the page still knows
+  const area = AREAS.some((a) => a.id === (parts[1] || 'layout')) ? (parts[1] || 'layout') : 'layout';
+  const first = generalCards().find((c) => c.dataset.area === area && here(c));
+  const asked = parts[2] ? generalCards().find((c) => c.dataset.area === area && c.dataset.slug === parts[2] && here(c)) : null;
+  return { legacy: '', area, slug: asked ? parts[2] : (area === 'layout' ? '' : (first?.dataset.slug || '')) };
 }
 
 function indexRow(href, slug, title) {
@@ -5128,10 +5309,14 @@ function indexRow(href, slug, title) {
   return a;
 }
 
-function buildIndex() {
+// keepView: a save or a language change draws the list again, and a reader in the list keeps their link and its scroll
+function buildIndex({ keepView = false } = {}) {
   const host = $('idxList');
   if (!host) return;
   const query = $('idxFilter')?.value || '';
+  const nav = $('nav');
+  const focusedHref = host.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+  const navTop = nav ? nav.scrollTop : 0;
   for (const card of generalCards()) card.dataset.slug = slugOf(card);
   host.textContent = '';
   for (const area of AREAS) {
@@ -5151,11 +5336,15 @@ function buildIndex() {
   host.append(rest);
   refreshIndexStatus();
   filterIndex(query);
-  markIndex();
+  markIndex({ reveal: !keepView });
+  if (keepView) {
+    if (nav) nav.scrollTop = navTop;
+    if (focusedHref) [...host.querySelectorAll('a')].find((a) => a.getAttribute('href') === focusedHref)?.focus({ preventScroll: true });
+  }
 }
 
 // one open setting at a time, so the whole list stays visible while you work on it
-function applyFocus(route) {
+function applyFocus(route, keepFocus) {
   document.body.classList.toggle('solo', !!route);
   for (const card of generalCards()) card.classList.toggle('solo-off', !!route && card.dataset.slug !== route.slug);
   const crumb = $('crumb');
@@ -5165,14 +5354,33 @@ function applyFocus(route) {
   crumb.replaceChildren(...(route
     ? [h('span', {}, areaTitle(route.area)), h('span', { style: { opacity: '.5' } }, ' › '), h('b', {}, card ? cardTitle(card) : '')]
     : []));
+  // keyboard and screen readers land on the setting the address names, not back at the top of the page
+  if (card && !keepFocus) { card.tabIndex = -1; card.focus({ preventScroll: true }); }
 }
 
-function markIndex() {
+function markIndex({ reveal = true } = {}) {
   const r = currentRoute();
   const open = !r.legacy && r.area !== 'layout' ? r.slug : (r.legacy || 'pages');
+  let row = null;
   document.querySelectorAll('#nav a').forEach((a) => {
-    a.classList.toggle('on', r.legacy || r.area === 'layout' ? a.dataset.section === open : a.dataset.slug === open);
+    const current = r.legacy || r.area === 'layout' ? a.dataset.section === open : a.dataset.slug === open;
+    a.classList.toggle('on', current);
+    if (current) { a.setAttribute('aria-current', 'page'); row = a; } else a.removeAttribute('aria-current');
   });
+  if (row && reveal) revealIndexRow(row);
+}
+// The list is taller than the window and scrolls in its own column: the row that just opened is brought back into it,
+// so opening a setting near the bottom does not leave the reader looking at the top of a list that no longer says where
+// they are. The window itself does not move: that is the setting's own scroll.
+function revealIndexRow(row) {
+  const nav = $('nav');
+  if (!nav || nav.scrollHeight <= nav.clientHeight) return;
+  // the row's place inside the column, from the boxes: offsetTop measures against whichever ancestor is positioned, and
+  // the column is not positioned when it is stacked
+  const navBox = nav.getBoundingClientRect();
+  const pad = 8, top = row.getBoundingClientRect().top - navBox.top + nav.scrollTop, bottom = top + row.offsetHeight;
+  if (top - pad < nav.scrollTop) nav.scrollTop = Math.max(0, top - pad);
+  else if (bottom + pad > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom + pad - nav.clientHeight;
 }
 
 function filterIndex(query) {
@@ -5181,7 +5389,8 @@ function filterIndex(query) {
   document.querySelectorAll('#idxList .idx-group, #idxList .idx-rest').forEach((group) => {
     let visible = 0;
     group.querySelectorAll('a').forEach((a) => {
-      const hit = !needle || (a.textContent || '').toLowerCase().includes(needle);
+      // a row the page keeps off this system matches nothing, whatever it says
+      const hit = !a.classList.contains('idx-off') && (!needle || (a.textContent || '').toLowerCase().includes(needle));
       a.hidden = !hit;
       if (hit) visible++;
     });
@@ -5202,22 +5411,33 @@ function bindIndex() {
   if (clear) clear.addEventListener('click', () => { if (input) { input.value = ''; input.focus(); } filterIndex(''); });
 }
 
-function route() {
+// A save or a language change draws the same setting again, and the reader keeps the place and the field they were in:
+// only a real navigation scrolls to the top and moves the focus onto the setting its address names.
+function route({ keepView = false } = {}) {
   const r = currentRoute();
   const focused = !r.legacy && r.area !== 'layout';
   const id = r.legacy || (focused ? 'general' : 'pages');
   document.querySelectorAll('section').forEach((s) => s.classList.toggle('on', s.id === id));
-  applyFocus(focused ? r : null);
-  markIndex();
+  applyFocus(focused ? r : null, keepView);
+  markIndex({ reveal: !keepView });
   if (id === 'webhooks') loadPushed();
-  if (focused) window.scrollTo(0, 0);
+  if (focused && !keepView) window.scrollTo(0, 0);
   fitLeads();
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => route());
+// the sticky header's height is measured, not assumed: the index starts under it and ends at the window's bottom edge
+function measureHeader() {
+  const hdr = $('hdr');
+  if (hdr) document.documentElement.style.setProperty('--hdr-h', hdr.offsetHeight + 'px');
+}
+window.addEventListener('resize', measureHeader);
+// the header grows on its own too: its buttons appear and its words change with the language
+if (window.ResizeObserver && $('hdr')) new ResizeObserver(measureHeader).observe($('hdr'));
 bindIndex();
 applyLanguageUi(window.PhoneBoxI18n?.getPref() || 'auto');
 buildIndex();
 route();
+measureHeader();
 fitLeads();
 load();
 setInterval(loadInfo, 5000);
