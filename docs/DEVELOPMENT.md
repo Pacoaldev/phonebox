@@ -63,6 +63,11 @@ npx playwright test
 ```
 
 On Linux CI, use `npx playwright install --with-deps chromium`. Playwright starts its own demo on port 8781.
+To look at the settings page and the panel in a browser without running the suite, build and serve that same
+demo:
+```sh
+./scripts/preview-site.sh        # http://127.0.0.1:8781/settings/ and /panel/, rebuilt from the sources
+```
 
 ### Build and run
 
