@@ -518,6 +518,36 @@ public static class UnixProc
         return null;
     }
 
+    /// <summary>
+    /// The .icns file of a macOS app bundle: the one Info.plist names in CFBundleIconFile ("Arena", or "Arena.icns"),
+    /// as Finder shows it; only without that, the shortest name in Resources. A bundle can hold other apps' or document
+    /// icons too: Resolume Arena has Wire.icns next to its own Arena.icns (#1218).
+    /// </summary>
+    internal static string? BundleIcns(string resources, string? iconFile, Func<string, bool> exists, Func<IEnumerable<string>> all)
+    {
+        if (!string.IsNullOrWhiteSpace(iconFile))
+        {
+            var file = Path.GetFileName(iconFile.Trim()); // a name inside Resources, never a path out of it
+            if (!file.EndsWith(".icns", StringComparison.OrdinalIgnoreCase)) file += ".icns";
+            var named = Path.Combine(resources, file);
+            if (file.Length > ".icns".Length && exists(named)) return named;
+        }
+        return all().OrderBy(f => f.Length).ThenBy(f => f, StringComparer.Ordinal).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// What to look an icon up by: the Icon= of the app's desktop entry, which may be an absolute file, or else the
+    /// process name itself, but only as a plain icon name. The name comes from the request (/api/procs/icon?name=), so
+    /// it is never taken as a path: an absolute name would hand out any .png or .svg file on the computer.
+    /// </summary>
+    internal static string? IconLookup(string name, string? desktopIcon)
+    {
+        if (!string.IsNullOrWhiteSpace(desktopIcon)) return desktopIcon;
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') || name.Contains("..")
+            || Path.IsPathRooted(name)) return null;
+        return name;
+    }
+
     /// <summary>A PNG icon for the process, if one can be found (Linux icon themes, macOS app bundles).</summary>
     public static byte[]? Icon(string name, string? path)
     {
@@ -525,8 +555,9 @@ public static class UnixProc
         {
             if (OperatingSystem.IsLinux())
             {
-                var icon = Desktop.Value.TryGetValue(name, out var d) ? d.Icon : null;
-                foreach (var file in FindIcons(icon ?? name, IconBases(), IconThemes()))
+                var icon = IconLookup(name, Desktop.Value.TryGetValue(name, out var d) ? d.Icon : null);
+                if (icon is null) return null;
+                foreach (var file in FindIcons(icon, IconBases(), IconThemes()))
                     if (ReadIconFile(file) is { } png) return png;
                 return null;
             }
@@ -534,11 +565,19 @@ public static class UnixProc
             {
                 var app = path[..(path.IndexOf(".app/") + 4)];
                 var res = Path.Combine(app, "Contents", "Resources");
-                var icns = Directory.Exists(res) ? Directory.EnumerateFiles(res, "*.icns").OrderBy(f => f.Length).FirstOrDefault() : null;
+                if (!Directory.Exists(res)) return null;
+                var plist = Path.Combine(app, "Contents", "Info.plist");
+                var named = File.Exists(plist) ? Sh.Run("/usr/bin/plutil", "-extract", "CFBundleIconFile", "raw", "-o", "-", plist)?.Trim() : null;
+                var icns = BundleIcns(res, named, File.Exists, () => Directory.EnumerateFiles(res, "*.icns"));
                 if (icns is null) return null;
-                var png = Path.Combine(Path.GetTempPath(), $"phonebox-icon-{name.GetHashCode():x}.png");
-                Sh.Run("sips", "-s", "format", "png", "--resampleWidth", "64", icns, "--out", png);
-                return File.Exists(png) ? File.ReadAllBytes(png) : null;
+                // a name of its own for each read, so two apps (or two reads) never share or overwrite one file
+                var png = Path.Combine(Path.GetTempPath(), "phonebox-icon-" + Guid.NewGuid().ToString("N") + ".png");
+                try
+                {
+                    Sh.Run("sips", "-s", "format", "png", "--resampleWidth", "64", icns, "--out", png);
+                    return File.Exists(png) ? File.ReadAllBytes(png) : null;
+                }
+                finally { try { File.Delete(png); } catch { } }
             }
         }
         catch { }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using PhoneBox.Agent;
 using Xunit;
 
@@ -60,6 +61,20 @@ public sealed class ToolProcessTests
         }
         finally { File.Delete(marker); }
     }
+
+    [Fact]
+    public async Task GitHubCliOutputIsReadAsUtf8()
+    {
+        // "relatório ✓" as UTF-8 bytes, written raw so the child's own console encoding plays no part (#1203)
+        var start = Shell(
+            "$b = [byte[]](114,101,108,97,116,195,179,114,105,111,32,226,156,147); $o = [Console]::OpenStandardOutput(); $o.Write($b, 0, $b.Length); $o.Flush()",
+            @"printf 'relat\303\263rio \342\234\223'");
+        Assert.Equal("relatório ✓", await GitHubMonitor.RunGh(start, default));
+        // the default differs per machine (code page, console or not), so check the choice itself as well
+        Assert.Equal(Encoding.UTF8.WebName, start.StandardOutputEncoding?.WebName);
+        Assert.Empty(start.StandardOutputEncoding!.GetPreamble());
+    }
+
     [Fact]
     public async Task CancellingGitHubRefreshReapsTheCli()
     {
@@ -103,4 +118,39 @@ public sealed class ToolProcessTests
         }
     }
 
+
+    [Fact]
+    public void FindSkipsAFileThatCannotBeStarted()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("phonebox-find-").FullName;
+        var oldPath = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "first"));
+            Directory.CreateDirectory(Path.Combine(root, "second"));
+            var plain = Path.Combine(root, "first", "pbfaketool");
+            var runnable = Path.Combine(root, "second", "pbfaketool");
+            File.WriteAllText(plain, "#!/bin/sh\n");
+            File.WriteAllText(runnable, "#!/bin/sh\n");
+            File.SetUnixFileMode(plain, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.SetUnixFileMode(runnable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Environment.SetEnvironmentVariable("PATH", Path.Combine(root, "first") + Path.PathSeparator + Path.Combine(root, "second"));
+            Assert.Equal(runnable, ToolProcess.Find("pbfaketool"));
+            File.SetUnixFileMode(plain, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Assert.Equal(plain, ToolProcess.Find("pbfaketool"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", oldPath);
+            try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void NvidiaSmiUsesTheFoundPathAndFallsBackToTheBareName()
+    {
+        Assert.Equal("/usr/bin/nvidia-smi", SystemMonitor.NvidiaSmi(t => t == "nvidia-smi" ? "/usr/bin/nvidia-smi" : null));
+        Assert.Equal("nvidia-smi", SystemMonitor.NvidiaSmi(_ => null));
+    }
 }

@@ -17,7 +17,8 @@ public sealed class SessionDetailsTests : IDisposable
         File.WriteAllText(path, Line("session_meta", new { cwd = "/work/project" }));
         return path;
     }
-    private static string Line(string type, object payload) => JsonSerializer.Serialize(new { type, timestamp = DateTimeOffset.UtcNow, payload }) + "\n";
+    private static string Line(string type, object payload, DateTimeOffset? at = null) =>
+        JsonSerializer.Serialize(new { type, timestamp = at ?? DateTimeOffset.UtcNow, payload }) + "\n";
 
     [Fact]
     public void ResumedSessionIsFoundInAnOldDirectory()
@@ -28,6 +29,35 @@ public sealed class SessionDetailsTests : IDisposable
         Assert.Equal("test-model", session.Model);
         Assert.Equal("project", session.Project);
         Assert.Equal("busy", session.Status);
+    }
+
+    [Fact]
+    public void CodexUsesRecentRolloutEventsWhenTheFileTimeLags()
+    {
+        var file = Rollout();
+        var fileTime = DateTimeOffset.UtcNow.AddMinutes(-10);
+        void Append(object payload, DateTimeOffset? timestamp = null)
+        {
+            File.AppendAllText(file, Line("event_msg", payload, timestamp));
+            File.SetLastWriteTimeUtc(file, fileTime.UtcDateTime);
+        }
+
+        Append(new { type = "task_started", turn_id = "first" }, fileTime);
+        Assert.Equal("idle", Assert.Single(_monitor.ReadCodex(_root)).Status);
+
+        Append(new { type = "token_count" });
+        var active = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("busy", active.Status);
+        Assert.Equal(fileTime.ToUnixTimeMilliseconds(), active.Since);
+
+        Append(new { type = "task_complete", turn_id = "first" });
+        var completed = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("idle", completed.Status);
+        Assert.Equal("completed", completed.Outcome);
+
+        Append(new { type = "task_started", turn_id = "second" });
+        using var restarted = new SessionMonitor(NullLogger<SessionMonitor>.Instance);
+        Assert.Equal("busy", Assert.Single(restarted.ReadCodex(_root)).Status);
     }
 
     [Fact]
@@ -48,6 +78,103 @@ public sealed class SessionDetailsTests : IDisposable
         Assert.Equal("completed", session.Outcome);
         Assert.Equal("idle", session.Status);
         Assert.Equal(123, session.TotalTokens);
+        Assert.True(session.CodexCompletedAt > 0); // old rollouts did not always supply a turn ID
+    }
+
+    [Fact]
+    public void CodexCompletionSurvivesTheNextTurnAndIgnoresAbortsErrorsAndDuplicateRecords()
+    {
+        var file = Rollout();
+        var start = DateTimeOffset.UtcNow.AddMinutes(-5);
+        string Event(int second, object payload) => Line("event_msg", payload, start.AddSeconds(second));
+
+        File.AppendAllText(file, Event(1, new { type = "task_started", turn_id = "first" }));
+        Assert.Equal(0L, Assert.Single(_monitor.ReadCodex(_root)).CodexCompletedAt);
+
+        File.AppendAllText(file, Event(2, new { type = "task_complete", turn_id = "first" })
+            + Event(3, new { type = "task_started", turn_id = "second" }));
+        var completedAt = start.AddSeconds(2).ToUnixTimeMilliseconds();
+        var busy = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("busy", busy.Status);
+        Assert.Null(busy.Outcome);
+        Assert.Equal(completedAt, busy.CodexCompletedAt);
+
+        File.AppendAllText(file, Event(4, new { type = "turn_aborted", turn_id = "second" })
+            + Event(5, new { type = "task_complete", turn_id = "first" }));
+        Assert.Equal(completedAt, Assert.Single(_monitor.ReadCodex(_root)).CodexCompletedAt);
+        File.AppendAllText(file, Event(6, new { type = "task_started", turn_id = "third" })
+            + Event(7, new { type = "task_complete", turn_id = "third", error = new { message = "failed" } }));
+        Assert.Equal(completedAt, Assert.Single(_monitor.ReadCodex(_root)).CodexCompletedAt);
+
+        File.AppendAllText(file, Event(8, new { type = "task_started", turn_id = "fourth" })
+            + Event(9, new { type = "task_complete", turn_id = "fourth" })
+            + Event(10, new { type = "task_complete", turn_id = "first" }));
+        Assert.Equal(start.AddSeconds(9).ToUnixTimeMilliseconds(), Assert.Single(_monitor.ReadCodex(_root)).CodexCompletedAt);
+        using var rereader = new SessionMonitor(NullLogger<SessionMonitor>.Instance);
+        Assert.Equal(start.AddSeconds(9).ToUnixTimeMilliseconds(), Assert.Single(rereader.ReadCodex(_root)).CodexCompletedAt);
+    }
+
+    [Fact]
+    public void AStopHookCompletingAnEarlierCodexTurnDoesNotEndTheActiveTurn()
+    {
+        var file = Rollout();
+        var now = DateTimeOffset.UtcNow;
+        File.AppendAllText(file, Line("event_msg", new { type = "task_started", turn_id = "first" }, now.AddSeconds(-3))
+            + Line("event_msg", new { type = "task_started", turn_id = "second" }, now.AddSeconds(-2)));
+        Assert.Equal("busy", Assert.Single(_monitor.ReadCodex(_root)).Status);
+
+        File.AppendAllText(file, Line("event_msg", new { type = "task_complete", turn_id = "first" }, now.AddSeconds(-1)));
+        var session = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("busy", session.Status);
+        Assert.Null(session.Outcome);
+        Assert.Equal(now.AddSeconds(-1).ToUnixTimeMilliseconds(), session.CodexCompletedAt);
+
+        File.AppendAllText(file, Line("event_msg", new { type = "task_complete", turn_id = "second", error = new { message = "failed" } }, now));
+        session = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("failed", session.Outcome);
+        Assert.Equal(now.AddSeconds(-1).ToUnixTimeMilliseconds(), session.CodexCompletedAt);
+    }
+
+    [Fact]
+    public void AutoReviewRolloutsDoNotLookLikeCompletedChats()
+    {
+        var chat = Rollout();
+        var directory = Path.GetDirectoryName(chat)!;
+        File.WriteAllText(chat, Line("session_meta", new { cwd = "/work/codex-auto-review", source = "vscode" })
+            + Line("event_msg", new { type = "task_started" }));
+        var currentReview = Path.Combine(directory, "rollout-current-review-12345678.jsonl");
+        File.WriteAllText(currentReview, Line("session_meta", new { thread_source = "guardian_review" })
+            + Line("event_msg", new { type = "task_started" }));
+        var legacyReview = Path.Combine(directory, "rollout-legacy-review-12345678.jsonl");
+        File.WriteAllText(legacyReview, Line("session_meta", new { source = new { subagent = new { other = "guardian" } } })
+            + Line("event_msg", new { type = "task_started" }));
+
+        var session = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("codex-auto-review", session.Project);
+        Assert.Equal("busy", session.Status);
+        foreach (var review in new[] { currentReview, legacyReview })
+            File.AppendAllText(review, Line("event_msg", new { type = "task_complete" }));
+        Assert.Equal("busy", Assert.Single(_monitor.ReadCodex(_root)).Status);
+
+        File.AppendAllText(chat, Line("event_msg", new { type = "task_complete" }));
+        var finished = Assert.Single(_monitor.ReadCodex(_root));
+        Assert.Equal("completed", finished.Outcome);
+        Assert.True(finished.CodexCompletedAt > 0);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(512)]
+    public void ARewrittenReviewRolloutIsClassifiedAgain(int reviewPadding)
+    {
+        var file = Rollout();
+        File.WriteAllText(file, Line("session_meta", new { thread_source = "guardian_review", instructions = new string('x', reviewPadding) }));
+        var reviewLength = new FileInfo(file).Length;
+        Assert.Empty(_monitor.ReadCodex(_root));
+        File.WriteAllText(file, Line("session_meta", new { cwd = "/work/project", source = "vscode" })
+            + Line("event_msg", new { type = "task_started" }));
+        Assert.Equal(reviewPadding == 0, new FileInfo(file).Length > reviewLength);
+        Assert.Equal("busy", Assert.Single(_monitor.ReadCodex(_root)).Status);
     }
 
     [Fact]
@@ -181,6 +308,45 @@ public sealed class SessionDetailsTests : IDisposable
         (rows, folders) = _monitor.ReadExtraClaude([], pid => true);
         Assert.Empty(rows);
         Assert.Empty(folders);
+    }
+
+    [Fact]
+    public void AnExtraClaudeFolderKeptOutOfTheQuotaCardsStillShowsItsSessions()
+    {
+        var remote = Path.Combine(_root, "claude-remote");
+        Directory.CreateDirectory(Path.Combine(remote, "sessions"));
+        File.WriteAllText(Path.Combine(remote, "sessions", "4456.json"),
+            JsonSerializer.Serialize(new { pid = 4456, sessionId = "abcdef34-remote", cwd = "/srv/app", status = "idle" }));
+
+        var (rows, _) = _monitor.ReadExtraClaude([new() { Label = "remote", Dir = remote, NoQuota = true }], pid => pid == 4456);
+
+        Assert.Equal("claude:abcdef34-remote", Assert.Single(rows).Id);
+    }
+
+    [Fact]
+    public void ExtraCodexHomesShowTheirSessionsMarkedWithTheirLabelAndIdsThatDontClash()
+    {
+        var file = Rollout();
+        var home = Path.Combine(_root, "homes", "codex-work");
+        var copy = Path.Combine(home, "sessions", "2026", "10", "01", Path.GetFileName(file)); // the same rollout name in both homes
+        Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+        File.Copy(file, copy);
+        ClaudeCredentialDir[] homes = [new() { Label = "work", Dir = home }, new() { Label = "typo", Dir = Path.Combine(_root, "missing") }];
+
+        var plain = Assert.Single(_monitor.ReadCodex(Path.Combine(_root, DateTime.Now.ToString("yyyy"))));
+        var marked = Assert.Single(_monitor.ReadExtraCodex(homes));
+        Assert.Equal("codex", marked.Tool);
+        Assert.StartsWith("codex:", marked.Id);
+        Assert.NotEqual(plain.Id, marked.Id);
+        Assert.Equal(plain.Id + "@work", marked.Id);
+        Assert.Equal(plain.Name + " · work", marked.Name);
+        Assert.Equal("project · work", marked.Project);
+        Assert.DoesNotContain(home, JsonSerializer.Serialize(marked));
+
+        // read one after the other, each root keeps its own discovery and details
+        Assert.Single(_monitor.ReadCodex(Path.Combine(_root, DateTime.Now.ToString("yyyy"))));
+        Assert.Single(_monitor.ReadExtraCodex(homes));
+        Assert.Empty(_monitor.ReadExtraCodex([]));
     }
 
     [Fact]

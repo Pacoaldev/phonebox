@@ -61,7 +61,7 @@ def webhook(method, path, body):
 
 
 TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml',
-         '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2'}
+         '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf'}
 
 
 def static(path):
@@ -70,6 +70,7 @@ def static(path):
     if path == '/demo.js': return 'text/javascript', (PAGES / 'demo.js').read_bytes()
     if path in ('/widgets.json', '/templates.json'): return 'application/json', (site.AGENT / path[1:]).read_bytes()
     if path == '/favicon.ico': return 'image/x-icon', (site.AGENT / 'phonebox.ico').read_bytes()
+    if path == '/favicon-32.png': return 'image/png', (site.AGENT / 'favicon-32.png').read_bytes()
     if path in ('/panel/', '/panel/index.html'): return 'text/html', site.panel_html(relay=True).encode()
     if path in ('/settings/', '/settings/index.html'): return 'text/html', site.settings_html(relay=True).encode()
     if path.startswith('/panel/'):

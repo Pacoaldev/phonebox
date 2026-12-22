@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace PhoneBox.Agent;
 
@@ -9,6 +10,9 @@ namespace PhoneBox.Agent;
 /// </summary>
 public static class Shortcuts
 {
+    /// <summary>Keys that read their on / off state from the computer: always on / off keys, with no state key or off action.</summary>
+    public static bool HasOwnState(string? cmd) => cmd is "builtin:mute" or "builtin:screens" or PhoneDevices.MicCmd;
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Remembered = new();
 
     /// <summary>
@@ -19,6 +23,8 @@ public static class Shortcuts
 
     /// <summary>Locks the computer for builtin:lock. A test replaces it, so running the tests never locks the machine.</summary>
     internal static Action LockComputer { get; set; } = PlatformLock;
+
+    internal static ScreenPower Screens { get; set; } = ScreenPower.Create();
 
     private static void PlatformLock()
     {
@@ -51,26 +57,46 @@ public static class Shortcuts
         if (!sc.Toggle) return Execute(sc, log, cfg, depth, push, audio, number);
         if (number is not null) return "an on / off key takes no value";
         var on = State(sc, push, audio) ?? false;
-        var target = on && sc.OffCmd is not null ? new Shortcut { Label = sc.Label, Cmd = sc.OffCmd, Args = sc.OffArgs, Cwd = sc.Cwd } : sc;
+        var target = on && (sc.OffCmd ?? sc.OffArgs) is not null ? new Shortcut { Label = sc.Label, Cmd = sc.OffCmd ?? sc.Cmd, Args = sc.OffArgs, Cwd = sc.Cwd, Steps = sc.OffCmd is null ? sc.Steps : null, SubPage = sc.SubPage } : sc;
         var err = Execute(target, log, cfg, depth, push, audio);
-        if (err is null && sc.StateKey is null && sc.Cmd is not ("builtin:mute" or PhoneDevices.MicCmd)) Remembered[sc.Id] = !on;
+        if (err is null && sc.StateKey is null && !HasOwnState(sc.Cmd)) Remembered[sc.Id] = !on;
         return err;
     }
 
     /// <summary>On / off state of the toggle keys, for the phone.</summary>
-    public static Dictionary<string, bool>? States(AgentConfig cfg, PushStore push, AudioControl audio)
+    /// <param name="audioNow">The volume as already read for this state, so the mute key does not read it a second time
+    /// (the phone's state reads it once, through <see cref="StateParts"/>, #2139); null: read it from <paramref name="audio"/>.</param>
+    public static Dictionary<string, bool>? States(AgentConfig cfg, PushStore push, AudioControl audio, Func<AudioSnapshot?>? audioNow = null)
     {
         Dictionary<string, bool>? map = null;
-        foreach (var sc in cfg.Shortcuts.Where(s => s.Toggle || s.Cmd is "builtin:mute" or PhoneDevices.MicCmd))
-            if (State(sc, push, audio) is { } on) (map ??= [])[sc.Id] = on;
+        // one reading of each source for the whole frame: a key with a state key used to copy every pushed value
+        // (and a mute key to ask Core Audio) again for each key
+        IReadOnlyDictionary<string, PushItem>? items = null;
+        bool? muted = null;
+        var mutedRead = false;
+        foreach (var sc in cfg.Shortcuts)
+        {
+            if (!(sc.Toggle || sc.Cmd is "builtin:mute" or "builtin:screens" or PhoneDevices.MicCmd)) continue;
+            bool? on;
+            if (sc.StateKey is not null) on = PushIsOn(push, sc.StateKey, items ??= push.Snapshot());
+            else if (sc.Cmd == "builtin:mute")
+            {
+                if (!mutedRead) { muted = State(sc, push, audio, audioNow); mutedRead = true; }
+                on = muted;
+            }
+            else on = State(sc, push, audio, audioNow);
+            if (on is { } value) (map ??= [])[sc.Id] = value;
+        }
         return map;
     }
 
-    public static bool? State(Shortcut sc, PushStore? push, AudioControl? audio)
+    public static bool? State(Shortcut sc, PushStore? push, AudioControl? audio, Func<AudioSnapshot?>? audioNow = null)
     {
-        if (sc.Cmd == "builtin:mute" && sc.StateKey is null) return audio?.Snapshot()?.Muted;
+        if (sc.Cmd == "builtin:mute" && sc.StateKey is null) return (audioNow is not null ? audioNow() : audio?.Snapshot())?.Muted;
         // the phone mic key is lit while the mic is live and not muted
         if (sc.Cmd == PhoneDevices.MicCmd && sc.StateKey is null) return PhoneDevices.MicOn;
+        // lit while the screens are on
+        if (sc.Cmd == "builtin:screens" && sc.StateKey is null) return Screens.Supported ? !Screens.Off : null;
         if (sc.StateKey is not null) return PushIsOn(push, sc.StateKey);
         return Remembered.TryGetValue(sc.Id, out var r) && r;
     }
@@ -96,10 +122,15 @@ public static class Shortcuts
     public static Dictionary<string, string>? CycleStates(AgentConfig cfg)
     {
         Dictionary<string, string>? map = null;
-        lock (CycleLock)
-            foreach (var sc in cfg.Shortcuts.Where(s => s.Cmd == "builtin:cycle"))
-                if (Cycles.TryGetValue(sc.Id, out var st) && st.List == ListOf(sc) && st.Shown is { } at && at < (sc.Cycle?.Count ?? 0)) (map ??= [])[sc.Id] = sc.Cycle![at];
-        return map;
+                lock (CycleLock)
+                    foreach (var sc in cfg.Shortcuts)
+                    {
+                        if (sc.Cmd != "builtin:cycle") continue;
+                        // the list is only joined for a key that has a state, and only once
+                        if (Cycles.TryGetValue(sc.Id, out var st) && st.Shown is { } at && at < (sc.Cycle?.Count ?? 0) && st.List == ListOf(sc))
+                            (map ??= [])[sc.Id] = sc.Cycle![at];
+                    }
+                return map;
     }
 
     /// <summary>
@@ -143,11 +174,13 @@ public static class Shortcuts
     /// value, such as a keyboard layout, can light one of several keys. Push keys cannot contain "=", so a plain key keeps
     /// its meaning.
     /// </summary>
-    internal static bool PushIsOn(PushStore? push, string key)
+    internal static bool PushIsOn(PushStore? push, string key, IReadOnlyDictionary<string, PushItem>? items = null)
     {
         string? want = null;
         if (key.IndexOf('=') is var eq and >= 0) { want = key[(eq + 1)..].Trim(); key = key[..eq]; }
-        if (push?.Snapshot().TryGetValue(key.Trim(), out var item) != true) return false;
+        // a caller that asks for several keys in one go (the phone's state frame) hands its own reading over
+        var values = items ?? push?.Snapshot();
+        if (values?.TryGetValue(key.Trim(), out var item) != true) return false;
         var d = item!.Data;
         if (want is not null)
         {
@@ -266,6 +299,8 @@ public static class Shortcuts
             if (number is not null && (sc.Value is null || !ShortcutValues.CanTake(sc))) throw new InvalidOperationException("this shortcut takes no value");
             switch (sc.Cmd)
             {
+                case var none when sc.SubPage is not null && string.IsNullOrWhiteSpace(none):
+                    return null; // a key that only opens a sub page: the phone has done that by itself
                 case "builtin:cycle":
                     return RunCycle(cfg, sc, log, push, audio, depth);
                 case "builtin:keys":
@@ -308,11 +343,22 @@ public static class Shortcuts
                             case "clipboard": Clipboard.SetText(WithClipboard(value)); break;
                             case "paste": PasteThroughClipboard(WithClipboard(value)); break;
                             case "wait": Thread.Sleep(Math.Clamp(int.TryParse(value, out var ms) ? ms : 0, 0, 10_000)); break;
+                            case "page":
+                                // switches the phone to a page (an id, a 1-based number, next or prev), like POST /api/goto/{page}.
+                                // "now" skips the touch grace and the gap since the last switch (a tap on the phone may have run
+                                // this macro), never a paused panel, an open sheet or a permission prompt (#1248)
+                                if (value.Length == 0) throw new InvalidOperationException("page: needs a page id, a number, next or prev");
+                                if (push is null) break;
+                                var dir = value.ToLowerInvariant();
+                                push.Emit("goto", dir is "next" or "prev"
+                                    ? JsonSerializer.SerializeToElement(new { step = dir })
+                                    : JsonSerializer.SerializeToElement(new { page = value, countdown = 0, now = true }));
+                                break;
                             case "shortcut":
                                 var other = cfg?.Shortcuts.FirstOrDefault(s => s.Id == value) ?? throw new InvalidOperationException($"no such shortcut: {value}");
                                 if (RunCore(cfg, other, log, push, audio, depth + 1) is { } err) throw new InvalidOperationException(err);
                                 break;
-                            default: throw new InvalidOperationException($"unknown macro step \"{step}\" (use keys:, text:, clipboard:, paste:, wait:, shortcut: or if: … else … endif)");
+                            default: throw new InvalidOperationException($"unknown macro step \"{step}\" (use keys:, text:, clipboard:, paste:, wait:, page:, shortcut: or if: … else … endif)");
                         }
                         Thread.Sleep(40);
                     }
@@ -323,6 +369,9 @@ public static class Shortcuts
                     break;
                 case PhoneDevices.MicCmd:
                     PhoneDevices.Run(sc.Cmd, sc.Args);
+                    break;
+                case "builtin:screens":
+                    Screens.Toggle();
                     break;
                 case "builtin:lock":
                     LockComputer();
@@ -456,9 +505,10 @@ public static class Shortcuts
     /// <summary>
     /// The commands that turn the screens off in this Linux session, in the order to try. XWayland has no DPMS
     /// extension, so on Wayland <c>xset dpms force off</c> does nothing (and reported success): KDE Plasma turns them off
-    /// through <c>kscreen-doctor -platform wayland --dpms off</c>, GNOME through Mutter's PowerSaveMode property over D-Bus. Both turn the
-    /// screens back on at the next input. X11 keeps <c>xset</c>. Another Wayland desktop gets no command, so the key
-    /// reports that it can't instead of pretending.
+    /// through <c>kscreen-doctor -platform wayland --dpms off</c>, GNOME through Mutter's PowerSaveMode property over D-Bus, and
+    /// Hyprland through <c>hyprctl dispatch</c>. They turn the screens back on at the next input (Hyprland with its
+    /// <c>misc:mouse_move_enables_dpms</c> / <c>key_press_enables_dpms</c> options). X11 keeps <c>xset</c>. Another Wayland desktop
+    /// gets no command, so the key reports that it can't instead of pretending.
     /// </summary>
     internal static IReadOnlyList<(string Tool, string[] Args)> LinuxMonitorOff(Func<string, string?> env)
     {
@@ -473,6 +523,13 @@ public static class Shortcuts
         if (desktops.Contains("GNOME", StringComparer.OrdinalIgnoreCase))
             commands.Add(("busctl", ["--user", "set-property", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
                 "org.gnome.Mutter.DisplayConfig", "PowerSaveMode", "i", "1"]));
+        // Hyprland with a hyprlang config takes "dpms off"; with a Lua config (hyprland.lua) dispatch is evaluated as Lua,
+        // so it needs hl.dsp.dpms(...) and refuses "dpms off" with a nonzero exit (7 on 0.57), which moves on to the next
+        if (desktops.Contains("Hyprland", StringComparer.OrdinalIgnoreCase))
+        {
+            commands.Add(("hyprctl", ["dispatch", "dpms", "off"]));
+            commands.Add(("hyprctl", ["dispatch", "hl.dsp.dpms({ action = \"off\" })"]));
+        }
         return commands;
     }
 
@@ -496,11 +553,14 @@ public static class Shortcuts
     /// copy sent the PC to standby while the others were still queued, and after the wake each window handled its copy
     /// and turned the display off again, on and off for about a minute (#335).
     /// </summary>
-    private static void MonitorOff()
+    private static void MonitorOff() => MonitorPower(2);
+
+    /// <summary>SC_MONITORPOWER: 2 off, -1 on.</summary>
+    internal static void MonitorPower(nint state)
     {
         var window = CreateWindowEx(0, "STATIC", "", 0x80000000 /* WS_POPUP, never shown */, 0, 0, 0, 0, 0, 0, 0, 0);
-        if (window == 0) throw new InvalidOperationException($"could not turn the display off (error {Marshal.GetLastPInvokeError()})");
-        try { SendMessage(window, 0x0112 /* WM_SYSCOMMAND */, 0xF170 /* SC_MONITORPOWER */, 2 /* off */); }
+        if (window == 0) throw new InvalidOperationException($"could not switch the display (error {Marshal.GetLastPInvokeError()})");
+        try { SendMessage(window, 0x0112 /* WM_SYSCOMMAND */, 0xF170 /* SC_MONITORPOWER */, state); }
         finally { DestroyWindow(window); }
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -515,7 +575,7 @@ public static class Shortcuts
         foreach (var (tool, args) in commands)
             if (Sh.Run(tool, args) is not null) return;
         throw new InvalidOperationException(commands.Count == 0
-            ? "turning the screens off is supported on X11, KDE Plasma and GNOME; this Wayland desktop is not one of them"
+            ? "turning the screens off is supported on X11, KDE Plasma, GNOME and Hyprland; this Wayland desktop is not one of them"
             : $"could not turn the screens off ({string.Join(", ", commands.Select(c => c.Tool))} failed or is not installed)");
     }
 

@@ -58,10 +58,10 @@ public static class PhoneDeviceSetup
     {
         // the settings as Set up found them: a change made while the download runs (turning the mic off) makes the
         // save below fail with the usual "settings changed" message instead of being overwritten
-        var version = cfg.Version;
-        var c = cfg.Get().PhoneMic;
+        var (initial, version) = cfg.GetLive();
+        var c = initial.PhoneMic;
         var endpoint = string.IsNullOrWhiteSpace(c.Endpoint) ? new PhoneMicConfig().Endpoint : c.Endpoint;
-        if (!playbackDevices().Any(d => d.Contains(endpoint, StringComparison.OrdinalIgnoreCase)))
+        if (FindPlaybackDevice(playbackDevices(), d => d, endpoint) is null)
             return new(false, $"No playback device named like \"{endpoint}\". Install a virtual cable such as VB-CABLE ({CableUrl}), restart the computer, then press Set up again.");
 
         var have = new[] { c.ServerPath, ManagedServerPath(cfg), Path.Combine(AppContext.BaseDirectory, "scrcpy-server") }
@@ -87,6 +87,37 @@ public static class PhoneDeviceSetup
             "Phone mic is on. Connect the phone through adb (USB or Android's wireless debugging); apps pick the cable's other end (for VB-CABLE: CABLE Output) as their microphone.");
     }
 
+    /// <summary>
+    /// Picks the best matching playback device for <paramref name="query"/>: exact match, then prefix at a non-alphanumeric
+    /// boundary (so "CABLE Input" prefers "CABLE Input (VB-Audio Virtual Cable)" over "Hi-Fi Cable Input"), then substring.
+    /// </summary>
+    internal static T? FindPlaybackDevice<T>(IEnumerable<T> devices, Func<T, string> nameOf, string query)
+    {
+        var q = query.Trim();
+        if (q.Length == 0) return default;
+        T? prefix = default;
+        T? substring = default;
+        var hasPrefix = false;
+        var hasSubstring = false;
+        foreach (var item in devices)
+        {
+            var name = nameOf(item);
+            if (name.Equals(q, StringComparison.OrdinalIgnoreCase)) return item;
+            if (!hasPrefix && name.StartsWith(q, StringComparison.OrdinalIgnoreCase) &&
+                (name.Length == q.Length || !char.IsLetterOrDigit(name[q.Length])))
+            {
+                prefix = item;
+                hasPrefix = true;
+            }
+            else if (!hasSubstring && name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                substring = item;
+                hasSubstring = true;
+            }
+        }
+        return hasPrefix ? prefix : substring;
+    }
+
     /// <summary>The names of the active playback devices.</summary>
     public static IReadOnlyList<string> PlaybackDevices() =>
 #if WINDOWS
@@ -104,8 +135,8 @@ public static class PhoneDeviceSetup
     /// <summary>Saves a change made on a copy, only if the settings are still at <paramref name="version"/>.</summary>
     private static Result Save(ConfigStore cfg, long version, Action<AgentConfig> change, string message)
     {
-        // a copy: cfg.Get() is the shared, cached config, and the save may still refuse
-        var copy = JsonSerializer.Deserialize<AgentConfig>(JsonSerializer.Serialize(cfg.Get(), ConfigStore.WriteOpts), ConfigStore.WriteOpts)!;
+        // a copy: the live config is shared, and the save may still refuse
+        var copy = JsonSerializer.Deserialize<AgentConfig>(JsonSerializer.Serialize(cfg.GetLive().Config, ConfigStore.WriteOpts), ConfigStore.WriteOpts)!;
         change(copy);
         var err = cfg.Save(JsonSerializer.Serialize(copy, ConfigStore.WriteOpts), version, out var saved);
         return err is null ? new(true, message, saved.ToString(CultureInfo.InvariantCulture)) : new(false, err);

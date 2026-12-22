@@ -35,6 +35,9 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     // phones whose app update failed for _phoneRetryFor; kept apart from AppVersion, which any phone's request sets
     private volatile string[] _phoneRetry = [];
     private volatile string? _phoneRetryFor;
+    // per phone, its failed installs in a row: the once-a-minute loop waits before it tries such a phone again
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PhoneFailure> _phoneFailures = new();
+    internal Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
 
     /// <summary>Android app version reported by the Android client.</summary>
     public static volatile string? AppVersion;
@@ -52,8 +55,14 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
 
     public static bool RunningInBundle => OperatingSystem.IsMacOS() && BundleDir(AppContext.BaseDirectory) is not null;
 
-    /// <summary>The agent can replace itself: from the install folder (setup, zip) or as PhoneBox.app (disk image).</summary>
-    public static bool CanUpdateAgent => RunningInstalled || RunningInBundle;
+    /// <summary>
+    /// The agent can replace itself: from the install folder (setup, zip) or as PhoneBox.app (disk image), and never when a
+    /// package manager installed it (<see cref="PackageMarker"/>), even from one of those folders.
+    /// </summary>
+    public static bool CanUpdateAgent => CanUpdate(PackageMarker.ManagedBy, RunningInstalled, RunningInBundle);
+
+    internal static bool CanUpdate(string? managedBy, bool runningInstalled, bool runningInBundle) =>
+        managedBy is null && (runningInstalled || runningInBundle);
 
     /// <summary>
     /// On macOS/Linux the .NET host reports the agent's folder with symbolic links resolved, while the install folder
@@ -80,7 +89,9 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
 
     /// <summary>A phone whose app update to the latest release failed has not had a successful retry yet.</summary>
     private bool PhoneRetryPending => _latest?.Version is { } latest && _phoneRetryFor == latest
-        && _phoneRetry.Any(cfg.Get().UsesUsbDevice);
+        // each phone under the serial it is attached by now (a Wi-Fi phone on a new port), or, unplugged, under its stable
+        // name as before: a failed phone keeps the update pending while it is away
+        && _phoneRetry.Any(id => adb.AllDevices.Where(d => adb.StableIdOf(d) == id).DefaultIfEmpty(id).Any(adb.UsesDevice));
 
     public UpdateStatus Status(bool includeAndroid = true)
     {
@@ -98,8 +109,14 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("PhoneBox/" + AppPaths.Version);
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         CleanupOldFiles();
-        if (RunningInBundle) CleanupBundleLeftovers(BundleDir(AppContext.BaseDirectory)!);
-        if (RunningInstalled) RemoveFrameworkDependentLeftovers(InstallDir, SingleFile);
+        // a packaged agent's files belong to its package manager: nothing next to it is removed
+        if (PackageMarker.ManagedBy is { } manager)
+            log.LogInformation("installed by a package manager ({Manager}): it updates the agent, PhoneBox only the phone app", manager);
+        else
+        {
+            if (RunningInBundle) CleanupBundleLeftovers(BundleDir(AppContext.BaseDirectory)!);
+            if (RunningInstalled) RemoveFrameworkDependentLeftovers(InstallDir, SingleFile);
+        }
         await Task.Delay(TimeSpan.FromSeconds(20), ct);
         var nextCheck = DateTime.MinValue;
         while (!ct.IsCancellationRequested)
@@ -110,7 +127,10 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
                 // a failed check (GitHub answering 504 now and then) is retried soon instead of in 6 hours
                 nextCheck = DateTime.UtcNow + (_error?.StartsWith("Update check failed") == true ? TimeSpan.FromMinutes(15) : TimeSpan.FromHours(6));
             }
+            // an automatic agent update goes first: an APK download holds the same gate for minutes and must not
+            // hold up the agent's own update when no phone is waiting on it (#1274)
             if (cfg.Get().Updates.Auto) await ApplyAsync(ct, automatic: true);
+            if (Status().AppUpdate) await PrefetchPhoneApkAsync(ct);
             await Task.Delay(TimeSpan.FromMinutes(1), ct);
         }
     }
@@ -148,7 +168,10 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     }
 
     /// <summary>Installs whatever is newer: the phone app first (needs USB), then the agent (restarts it).</summary>
-    /// <param name="automatic">Called by the once-a-minute loop: an app update that already failed for this release is not tried again by itself.</param>
+    /// <param name="automatic">
+    /// Called by the once-a-minute loop: a PhoneBox.app update that already failed for this release is not tried again by
+    /// itself, and a phone whose app install failed is tried again only after a wait (<see cref="PhoneWaits"/>).
+    /// </param>
     public async Task ApplyAsync(CancellationToken ct = default, bool automatic = false)
     {
         var s = Status();
@@ -167,8 +190,9 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
                 // a phone that refuses the app must not keep the agent itself from updating
                 try
                 {
-                    // nothing installed and nothing failed, because no phone here has the app: say so next to the update
-                    if (await UpdatePhoneAsync(ct) is { } note) { failed = true; _error = note; }
+                    // a phone whose install failed (now, or earlier and still waiting), or no phone here with the app: say
+                    // so next to the update
+                    if (await UpdatePhoneAsync(ct, automatic) is { } note) { failed = true; _error = note; }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
@@ -183,7 +207,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
             {
                 failed = true;
                 _error = "The phone app was not updated. "
-                    + (adb.UsbProblem ?? "Connect the phone over USB with USB debugging on, then try again.");
+                    + (adb.UsbProblem ?? "Connect the phone over USB, or choose its Wi-Fi ADB address under Phone to use (a phone over Wi-Fi is used only when it is picked there), then try again.");
                 log.LogWarning("{Msg}", _error);
             }
             if (s.AgentUpdate && CanUpdateAgent && !(automatic && RunningInBundle && _bundleFailedVersion is { } failed1 && failed1 == _latest?.Version))
@@ -214,7 +238,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     /// </summary>
     public async Task<string?> InstallAppAsync(CancellationToken ct = default)
     {
-        var targets = adb.MissingApp.Where(cfg.Get().UsesUsbDevice).ToArray();
+        var targets = adb.MissingApp.Where(adb.UsesDevice).ToArray();
         if (targets.Length == 0) return "no connected phone is missing the app";
         if (!await _gate.WaitAsync(0, ct)) return "an update is already running";
         try
@@ -230,7 +254,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
             {
                 try
                 {
-                    if (!cfg.Get().UsesUsbDevice(serial)) continue;
+                    if (!adb.UsesDevice(serial)) continue;
                     attempted = true;
                     // for the user on the screen only, not every user and profile on the phone (#960)
                     if (await ForegroundUserAsync(adbExe, serial, ct) is not { } user)
@@ -264,14 +288,142 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         }
     }
 
+    /// <summary>What <see cref="PhoneApkFor"/> can give a phone app that asks to update itself (#1274).</summary>
+    public enum PhoneApkState { None, Preparing, Failed, Ready }
+
+    // the APK last checked against its release's SHA256SUMS for a phone that updates itself, and its hash, which is
+    // checked again each time it is handed out
+    private sealed record PhoneApk(string Version, string Path, string Sha256);
+    private volatile PhoneApk? _phoneApk;
+    private int _phoneApkFetching;
+    // a release whose APK could not be prepared (a stalled download, or one that keeps failing its checksum) is tried
+    // again later and later instead of being downloaded every minute; only the one fetcher at a time touches these
+    private string? _phoneApkFailedVersion;
+    private int _phoneApkFailures;
+    private DateTime _phoneApkRetryAt;
+
+    /// <summary>
+    /// How long preparing the phone's APK may take. The body is read after the headers arrive, where HttpClient's own
+    /// timeout no longer applies, so a server that stalls would otherwise keep the update gate for good.
+    /// </summary>
+    internal TimeSpan PhoneApkDeadline { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>The wait before preparing the same release's APK again after <paramref name="failures"/> failures: 2 minutes, doubling up to an hour.</summary>
+    internal static TimeSpan PhoneApkBackoff(int failures) => TimeSpan.FromMinutes(Math.Min(60, 2 << Math.Clamp(failures - 1, 0, 5)));
+
+    /// <summary>
+    /// The latest release can be handed to a phone over the paired link: it has an APK and a SHA256SUMS file to check it
+    /// against. The panel makes its update notice tappable only then.
+    /// </summary>
+    public bool WifiApk => _latest is { Apk: not null, Sums: not null };
+
+    /// <summary>
+    /// The APK of the latest release for a phone app that updates itself over the paired link (#1274), when
+    /// <paramref name="appVersion"/> (the asking app's own X-PhoneBox-App) is older than that release. Only a file
+    /// checked against the release's SHA256SUMS, and checked again now, is handed out: the phone installs what it gets.
+    /// Never downloads: a file that is not ready yet is fetched in the background (<see cref="PrefetchPhoneApkAsync"/>)
+    /// and the phone is told to try again, so its request never waits on GitHub or on an update holding the gate.
+    /// </summary>
+    public (PhoneApkState State, string? Path, string? Version) PhoneApkFor(string? appVersion)
+    {
+        var latest = _latest;
+        if (appVersion is not { Length: > 0 and < 32 } || latest?.Apk is null || latest.Sums is null || !Newer(latest.Version, appVersion))
+            return (PhoneApkState.None, null, null);
+        if (_phoneApk is { } ready && ready.Version == latest.Version)
+        {
+            if (IsReadyPhoneApk(ready))
+                return (PhoneApkState.Ready, ready.Path, ready.Version);
+            // Clear the stale reference so concurrent callers don't keep probing a file that is being deleted/replaced.
+            Interlocked.CompareExchange(ref _phoneApk, null, ready);
+        }
+        if (latest.Version == _phoneApkFailedVersion && DateTime.UtcNow < _phoneApkRetryAt)
+            return (PhoneApkState.Failed, null, null);
+        _ = Task.Run(() => PrefetchPhoneApkAsync(life.ApplicationStopping));
+        return (PhoneApkState.Preparing, null, null);
+    }
+
+    /// <summary>
+    /// Downloads the APK of the latest release and checks it against its SHA256SUMS ahead of a phone's tap (#1274): run by
+    /// the once-a-minute loop while an app update is pending, and by a phone's request that found it not ready. Skipped
+    /// while an update holds the gate (the loop tries again a minute later). The download as a whole is bounded by
+    /// <see cref="PhoneApkDeadline"/>; a failure is logged and the same release is tried again after <see cref="PhoneApkBackoff"/>.
+    /// </summary>
+    internal async Task PrefetchPhoneApkAsync(CancellationToken ct = default)
+    {
+        if (Interlocked.Exchange(ref _phoneApkFetching, 1) == 1) return;
+        string? version = null;
+        try
+        {
+            if (!await _gate.WaitAsync(0, ct)) return;
+            try
+            {
+                var latest = _latest;
+                if (latest?.Apk is null || latest.Sums is null) return;
+                if (_phoneApk is { } have && have.Version == latest.Version && File.Exists(have.Path) && HashMatches(have.Path, have.Sha256)) return;
+                if (latest.Version == _phoneApkFailedVersion && DateTime.UtcNow < _phoneApkRetryAt) return;
+                version = latest.Version;
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(PhoneApkDeadline);
+                var path = await VerifiedDownloadAsync(latest.Apk, $"PhoneBox-{latest.Version}.apk", deadline.Token);
+                string sha;
+                using (var stream = File.OpenRead(path)) sha = Convert.ToHexStringLower(SHA256.HashData(stream));
+                _phoneApk = new PhoneApk(latest.Version, path, sha);
+                _phoneApkFailedVersion = null;
+                _phoneApkFailures = 0;
+            }
+            finally { _gate.Release(); }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            if (version is not null)
+            {
+                _phoneApkFailures = version == _phoneApkFailedVersion ? _phoneApkFailures + 1 : 1;
+                _phoneApkFailedVersion = version;
+                _phoneApkRetryAt = DateTime.UtcNow + PhoneApkBackoff(_phoneApkFailures);
+            }
+            var why = ex is OperationCanceledException ? $"the download took longer than {PhoneApkDeadline}" : ex.Message;
+            log.LogInformation("could not prepare the phone app for an update over the paired link: {Msg}", why);
+        }
+        finally { Volatile.Write(ref _phoneApkFetching, 0); }
+    }
+
+    /// <summary>
+    /// GET /api/app/apk: the phone app updating itself over the paired link (#1274), for a phone whose USB port only
+    /// charges. It takes no parameters, so the phone gets that one file or nothing; Android installs it only over an app
+    /// signed with the same key. 503 with <c>preparing</c> while the agent is still fetching it.
+    /// </summary>
+    internal static IResult PhoneApkResult(HttpRequest req, UpdateService upd)
+    {
+        if (RequestGate.IsIosApp(req.Headers)) return Results.NotFound();
+        var (state, path, version) = upd.PhoneApkFor(req.Headers["X-PhoneBox-App"].ToString());
+        return state switch
+        {
+            PhoneApkState.Ready => Results.File(path!, "application/vnd.android.package-archive", $"PhoneBox-{version}.apk"),
+            PhoneApkState.Failed => Results.Json(new { error = "The computer could not prepare the update; it will try again later.", preparing = false },
+                statusCode: StatusCodes.Status503ServiceUnavailable),
+            PhoneApkState.Preparing => Results.Json(new { error = "The computer is preparing the update; try again in a minute.", preparing = true },
+                statusCode: StatusCodes.Status503ServiceUnavailable),
+            _ => Results.NotFound(),
+        };
+    }
+
     /// <summary>
     /// Replaces the app on the connected phones that have it. A phone without the app is never given it here (#951):
     /// having USB debugging on is no consent to an install, and Install the phone app is the way to put it there.
     /// </summary>
-    /// <returns>Why no phone was updated, when the only phones found do not have the app; otherwise null.</returns>
-    private async Task<string?> UpdatePhoneAsync(CancellationToken ct)
+    /// <param name="automatic">
+    /// Called by the once-a-minute loop, which does not install again on a phone whose install failed for a while
+    /// (<see cref="PhoneWaits"/>).
+    /// </param>
+    /// <returns>
+    /// The phones whose install failed and why (those still waiting to be tried again included), or why no phone was
+    /// updated when the only phones found do not have the app; otherwise null.
+    /// </returns>
+    private async Task<string?> UpdatePhoneAsync(CancellationToken ct, bool automatic)
     {
-        _state = "updating phone app";
+        // the loop says so only when it installs: a round that finds every phone current or still waiting would show it
+        // for a moment each minute
+        if (!automatic) _state = "updating phone app";
         // decided before the download: a phone that already has the new app can report it while the APK downloads,
         // and must not turn this into a retry that skips the phones that never got it
         var appCurrent = AppVersion is not null && !Newer(_latest!.Version, AppVersion);
@@ -279,17 +431,29 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         var adbExe = AdbReverse.FindAdb(cfg.Get().AdbPath) ?? throw new InvalidOperationException("adb not found");
         var connected = adb.Devices.Split(", ", StringSplitOptions.RemoveEmptyEntries);
         var retry = _phoneRetryFor == _latest.Version ? _phoneRetry : [];
-        var targets = PhoneTargets(connected, appCurrent, retry);
+        // kept by each phone's stable name (a remembered phone's serial number), so a Wi-Fi phone on a new port is still due
+        var targets = PhoneTargets(connected, appCurrent, retry, adb.StableIdOf);
         // the phones that "Phone to use" leaves out are not updated: name them, so the log says why
         foreach (var other in adb.AllDevices.Except(connected).Where(d => !cfg.Get().IgnoredDeviceSerials.Contains(d, StringComparer.Ordinal)))
-            SkipOnce(other, "Settings › Phone connection › Phone to use names another phone");
+            SkipOnce(other, AgentConfig.IsNetworkSerial(other)
+                ? "it is connected over the network, and Settings › Phone connection › Phone to use does not name it"
+                : adb.Untrusted.Contains(other, StringComparer.Ordinal) ? "it waits for Trust in Settings › Phone connection"
+                : "Settings › Phone connection › Phone to use names another phone");
         var attempted = new HashSet<string>();
         var updated = 0;
         var withoutApp = new List<string>();
         var failed = new List<(string Serial, string Why)>();
+        // remembered per phone for the wait before the next try; the reason is logged once per release, not each minute
+        void Failed(string serial, string why, bool refused)
+        {
+            failed.Add((serial, why));
+            var id = adb.StableIdOf(serial);
+            _phoneFailures[id] = NextPhoneFailure(_phoneFailures.GetValueOrDefault(id), _latest!.Version, why, refused, Clock());
+            SkipOnce(serial, why, LogLevel.Warning);
+        }
         foreach (var serial in targets)
         {
-            if (!cfg.Get().UsesUsbDevice(serial)) continue;
+            if (!adb.UsesDevice(serial)) continue;
             string output;
             try
             {
@@ -297,7 +461,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
                 // Only for the user on the screen: an app in Dual Messenger or Secure Folder alone is left alone (#960).
                 var user = await ForegroundUserAsync(adbExe, serial, ct);
                 var dump = user is null ? "" : await InstalledDumpAsync(adbExe, serial, ct);
-                if (!cfg.Get().UsesUsbDevice(serial)) continue;
+                if (!adb.UsesDevice(serial)) continue;
                 var installed = user is { } u ? AppInstalledFor(dump, u) : null;
                 // no answer from the phone: not installed on a guess, and it stays pending, so the next round asks again
                 if (installed is null)
@@ -322,24 +486,40 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
                 if (AppCurrentOn(dump, _latest.Version))
                 {
                     updated++;
+                    _phoneFailures.TryRemove(adb.StableIdOf(serial), out _);
                     log.LogInformation("phone app on {Serial} is already {Version}", serial, _latest.Version);
                     continue;
                 }
+                // A phone that refused the install (a Xiaomi with Install via USB off) refuses it again a minute later, so
+                // the loop waits before it sends the app again. The checks above send nothing and still run each round, so
+                // a phone updated by hand is no longer pending. A waiting phone stays pending with its reason; Update now
+                // tries at once.
+                if (_phoneFailures.TryGetValue(adb.StableIdOf(serial), out var last) && PhoneWaits(last, _latest.Version, automatic, Clock()))
+                {
+                    failed.Add((serial, last.Why));
+                    continue;
+                }
+                // a try after a failed one is logged each time, since the failure itself is logged only once per reason
+                if (last is { } previous && previous.Version == _latest.Version)
+                    log.LogInformation("phone app on {Serial}: installing again after {Count} failed install(s)", serial, previous.Count);
+                _state = "updating phone app";
                 output = await InstallAsync(adbExe, serial, apk, replace: true, user!.Value, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 attempted.Add(serial);
-                failed.Add((serial, ex.Message)); // a phone that hangs (time limit) must not cost the others their update
+                Failed(serial, ex.Message, refused: false); // a phone that hangs (time limit) must not cost the others their update
                 continue;
             }
             if (!output.Contains("Success"))
             {
                 // the next phone still gets its update (a refused one, e.g. signed with another key, keeps its app)
-                failed.Add((serial, output.Trim().Split('\n').LastOrDefault() ?? ""));
+                var why = output.Trim().Split('\n').LastOrDefault() ?? "";
+                Failed(serial, InstallHint(output) is { } hint ? $"{why}. {hint}" : why, InstallRefused(output));
                 continue;
             }
             updated++;
+            _phoneFailures.TryRemove(adb.StableIdOf(serial), out _);
             log.LogInformation("phone app on {Serial} updated to {Version}", serial, _latest.Version);
             try { await Run(adbExe, ["-s", serial, "shell", "am", "start", "-n", AdbReverse.PanelActivity], ct); }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -347,10 +527,12 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
                 log.LogInformation("{Serial}: could not open the panel after the update ({Msg})", serial, ex.Message); // updated anyway
             }
         }
-        _phoneRetry = NextPhoneRetry(retry, attempted.ToArray(), failed.Select(f => f.Serial).Concat(targets.Except(attempted)).ToArray());
+        _phoneRetry = NextPhoneRetry(retry, attempted.Select(adb.StableIdOf).ToArray(),
+            failed.Select(f => f.Serial).Concat(targets.Except(attempted)).Select(adb.StableIdOf).ToArray());
         _phoneRetryFor = _latest.Version;
-        // a phone that failed keeps the update pending (Status), whatever version the other phones report
-        if (failed.Count > 0) throw new InvalidOperationException("phone update failed on " + string.Join("; ", failed.Select(f => $"{f.Serial}: {f.Why}")));
+        // a phone that failed keeps the update pending (Status), whatever version the other phones report. Returned, not
+        // thrown: Failed has logged it once, and the caller would log it again every minute.
+        if (failed.Count > 0) return "phone update failed on " + string.Join("; ", failed.Select(f => $"{f.Serial}: {f.Why}"));
         // only a phone that has the new app now says the app is current: a skipped one changes nothing
         if (updated > 0) AppVersion = _latest.Version;
         return updated == 0 && withoutApp.Count > 0
@@ -359,13 +541,14 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
             : null;
     }
 
-    // the phones already named in the log as skipped for this release, so the once-a-minute loop says it once
+    // the phones already named in the log as skipped, or as failed for the same reason, for this release, so the
+    // once-a-minute loop says it once
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _skipLogged = new();
 
-    private void SkipOnce(string serial, string why)
+    private void SkipOnce(string serial, string why, LogLevel level = LogLevel.Information)
     {
         if (_skipLogged.TryAdd($"{_latest?.Version}|{serial}|{why}", 0))
-            log.LogInformation("phone app on {Serial} not updated: {Why}", serial, why);
+            log.Log(level, "phone app on {Serial} not updated: {Why}", serial, why);
     }
 
     // Next to PhoneBox.app, so the swap is a rename on one volume.
@@ -404,7 +587,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         {
             throw new InvalidOperationException($"{parent} is not writable, so PhoneBox.app cannot update itself there; move it to ~/Applications or install the new version by hand");
         }
-        var dmg = await VerifiedDownloadAsync(_latest!.AgentDmg!, $"PhoneBox-{_latest.Version}-{AppPaths.Rid}.dmg", ct, requireSums: true);
+        var dmg = await VerifiedDownloadAsync(_latest!.AgentDmg!, $"PhoneBox-{_latest.Version}-{AppPaths.Rid}.dmg", ct);
         try
         {
             await ExtractAppAsync(dmg, staging, ct);
@@ -565,27 +748,42 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     /// <summary>Release asset download links → the same assets on api.github.com (filled by <see cref="CheckAsync"/>).</summary>
     private readonly Dictionary<string, string> _apiUrls = [];
 
-    private async Task<string> DownloadAsync(string url, string name, CancellationToken ct)
+    /// <summary>Maximum time to wait for the next chunk of a release asset download before treating it as stalled (#1389).</summary>
+    internal TimeSpan DownloadStallTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    internal async Task<string> DownloadAsync(string url, string name, CancellationToken ct)
     {
         Directory.CreateDirectory(DownloadsDir);
         var path = Path.Combine(DownloadsDir, name);
         if (File.Exists(path)) return path;
         var tmp = path + ".part";
-        try { await DownloadToAsync(url, null, tmp, ct); }
-        catch (Exception ex) when (Transient(ex, ct) && _apiUrls.TryGetValue(url, out var api))
+        log.LogInformation("downloading {Name}", name);
+        try
         {
-            // github.com's download links sometimes answer 504 while the API serves the same file fine
-            log.LogInformation("download of {Name} failed ({Msg}); trying the GitHub API", name, ex.Message);
-            try { await DownloadToAsync(api, "application/octet-stream", tmp, ct); }
-            catch (Exception ex2) when (Transient(ex2, ct))
+            try { await DownloadToAsync(url, null, tmp, ct); }
+            catch (Exception ex) when (Transient(ex, ct) && _apiUrls.TryGetValue(url, out var api))
             {
-                var token = await GhTokenAsync(ct);
-                if (token is null) throw;
-                await DownloadToAsync(api, "application/octet-stream", tmp, ct, token);
+                // github.com's download links sometimes answer 504 while the API serves the same file fine
+                log.LogInformation("download of {Name} failed ({Msg}); trying the GitHub API", name, ex.Message);
+                try { await DownloadToAsync(api, "application/octet-stream", tmp, ct); }
+                catch (Exception ex2) when (Transient(ex2, ct))
+                {
+                    var token = await GhTokenAsync(ct);
+                    if (token is null) throw;
+                    await DownloadToAsync(api, "application/octet-stream", tmp, ct, token);
+                }
             }
+            File.Move(tmp, path, true);
+            return path;
         }
-        File.Move(tmp, path, true);
-        return path;
+        catch (Exception ex)
+        {
+            log.LogWarning("download of {Name} failed: {Msg}", name, ex.Message);
+            try { if (File.Exists(tmp)) File.Delete(tmp); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     /// <summary>
@@ -593,20 +791,42 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     /// then the request is repeated with the GitHub CLI's token, if gh is installed and signed in. The token is sent to
     /// api.github.com only (.NET drops the Authorization header when it follows a redirect to the download host).
     /// </summary>
-    private async Task<string> ApiStringAsync(string url, CancellationToken ct)
+    /// <param name="accept">A media type in place of the client's default (application/vnd.github+json).</param>
+    /// <param name="maxBytes">The longest answer read; a longer one fails with <see cref="InvalidDataException"/>.</param>
+    private async Task<string> ApiStringAsync(string url, CancellationToken ct, string? accept = null, long maxBytes = long.MaxValue)
     {
-        try { return await _http.GetStringAsync(url, ct); }
+        try { return await GetStringAsync(_http, url, accept, null, maxBytes, ct); }
         catch (Exception ex) when (Transient(ex, ct))
         {
             var token = await GhTokenAsync(ct);
             if (token is null) throw;
             log.LogInformation("GitHub API without a token failed ({Msg}); retrying with the gh CLI's token", ex.Message);
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            if (IsGitHubApi(url)) req.Headers.Authorization = new("Bearer", token);
-            using var res = await _http.SendAsync(req, ct);
-            res.EnsureSuccessStatusCode();
-            return await res.Content.ReadAsStringAsync(ct);
+            return await GetStringAsync(_http, url, accept, token, maxBytes, ct);
         }
+    }
+
+    /// <summary>
+    /// One GET read as UTF-8 text: with <paramref name="accept"/> in place of the client's default media type, the
+    /// token only for api.github.com, and at most <paramref name="maxBytes"/> read (a longer answer is refused, not cut).
+    /// </summary>
+    internal static async Task<string> GetStringAsync(HttpClient http, string url, string? accept, string? token, long maxBytes, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        if (accept is not null) { req.Headers.Accept.Clear(); req.Headers.Accept.ParseAdd(accept); } // replaces the default
+        if (token is not null && IsGitHubApi(url)) req.Headers.Authorization = new("Bearer", token);
+        using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        res.EnsureSuccessStatusCode();
+        if (res.Content.Headers.ContentLength > maxBytes) throw new InvalidDataException($"the answer is over {maxBytes} bytes");
+        await using var src = await res.Content.ReadAsStreamAsync(ct);
+        using var buf = new MemoryStream();
+        var chunk = new byte[81920];
+        int n;
+        while ((n = await src.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buf.Length + n > maxBytes) throw new InvalidDataException($"the answer is over {maxBytes} bytes");
+            buf.Write(chunk, 0, n);
+        }
+        return System.Text.Encoding.UTF8.GetString(buf.GetBuffer(), 0, (int)buf.Length);
     }
 
     /// <summary>A failed request worth another route: an HTTP error or HttpClient's own timeout (not our cancellation).</summary>
@@ -618,14 +838,17 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The GitHub CLI's token (gh auth token), or null when gh is missing or not signed in.</summary>
-    private static async Task<string?> GhTokenAsync(CancellationToken ct)
+    internal static Task<string?> GhTokenAsync(CancellationToken ct) => GhTokenAsync(ct, null);
+
+    internal static async Task<string?> GhTokenAsync(CancellationToken ct, string? hostname)
     {
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(10));
-            var t = (await GitHubMonitor.Gh(["auth", "token"], cts.Token)).Trim();
-            return t.Length > 0 && !t.Contains(' ') ? t : null;
+            string[] args = hostname is null ? ["auth", "token"] : ["auth", "token", "--hostname", hostname];
+            var t = (await GitHubMonitor.Gh(args, cts.Token)).Trim();
+            return t.Length > 0 && !t.Any(char.IsWhiteSpace) && !t.Any(char.IsControl) ? t : null;
         }
         catch (Exception) when (!ct.IsCancellationRequested) { return null; }
     }
@@ -638,8 +861,24 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         res.EnsureSuccessStatusCode();
         await using var src = await res.Content.ReadAsStreamAsync(ct);
-        await using var dst = File.Create(file);
-        await src.CopyToAsync(dst, ct);
+        await using (var dst = File.Create(file))
+        {
+            var buf = new byte[81920];
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            while (true)
+            {
+                stall.CancelAfter(DownloadStallTimeout);
+                int read;
+                try { read = await src.ReadAsync(buf, stall.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TaskCanceledException($"Download stalled (no data for {DownloadStallTimeout.TotalSeconds:0.#}s)");
+                }
+                if (read == 0) break;
+                await dst.WriteAsync(buf.AsMemory(0, read), ct);
+            }
+            stall.CancelAfter(Timeout.InfiniteTimeSpan);
+        }
     }
 
     /// <summary>Removes *.old files left behind by the previous update, plus old downloads.</summary>
@@ -686,6 +925,109 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
 
     private static bool Newer(string candidate, string current) =>
         Version.TryParse(candidate, out var a) && Version.TryParse(current.Split('-')[0], out var b) && a > b;
+
+    internal sealed record ChangelogRelease(string Version, string? Date, string? Url, string Notes);
+    /// <param name="More">True when older sections were left out by the cap of <see cref="MaxSections"/>.</param>
+    /// <param name="ReleasesUrl">The repo's releases page, for those; null for a repo that is not a plain owner/name.</param>
+    internal sealed record Changelog(string From, string Latest, ChangelogRelease[] Releases, bool More = false, string? ReleasesUrl = null);
+    private sealed record ChangelogCache(string Key, Changelog Value);
+    private volatile ChangelogCache? _changelog;
+
+    /// <summary>The longest notes kept for one version, in chars.</summary>
+    internal const int MaxNotes = 64 * 1024;
+
+    /// <summary>The most sections the dialog shows; older ones are on the releases page.</summary>
+    internal const int MaxSections = 30;
+
+    /// <summary>The largest CHANGELOG.md read, in bytes (it was 208 KB at 0.10.8).</summary>
+    internal const long MaxChangelogBytes = 4L * 1024 * 1024;
+
+    /// <summary>GitHub's media type for a file's own bytes from the contents API.</summary>
+    internal const string RawMediaType = "application/vnd.github.raw";
+
+    /// <summary>The older of the agent and the phone app (null when unknown), so the notes cover both.</summary>
+    internal static string ChangelogFrom(string agent, string? app) =>
+        app is not null && Newer(agent.Split('-')[0], app) ? app : agent;
+
+    /// <summary>
+    /// Settings › Updates › See changelog: the CHANGELOG.md sections after the installed version, up to the latest
+    /// release, read from the latest release's tag. Asked of GitHub only when Settings opens the dialog, and kept until
+    /// the versions change. Not the release bodies: release.yml adds the same footer to each of them.
+    /// </summary>
+    /// <returns>Null when GitHub could not be read (the reason is logged).</returns>
+    internal async Task<Changelog?> ChangelogAsync(bool includeAndroid, CancellationToken ct = default)
+    {
+        var repo = cfg.Get().Updates.Repo;
+        var from = ChangelogFrom(AppPaths.Version, includeAndroid ? AppVersion : null);
+        try
+        {
+            // no check yet: run it (it takes the gate itself; nothing here holds it)
+            if (_latest is null) await CheckAsync(ct);
+            var latest = _latest?.Version ?? throw new InvalidOperationException(_error ?? "no latest release");
+            var key = $"{repo}|{from}|{latest}";
+            if (_changelog is { } cached && cached.Key == key) return cached.Value;
+            // the raw media type: the JSON one leaves out the content of a file over 1 MB (up to 100 MB this way)
+            var text = (await ApiStringAsync(
+                $"https://api.github.com/repos/{repo}/contents/CHANGELOG.md?ref={Uri.EscapeDataString("v" + latest)}", ct,
+                RawMediaType, MaxChangelogBytes)).TrimStart('\uFEFF');
+            var result = ChangelogBetween(text, repo, from, latest);
+            log.LogInformation("changelog read from {Repo}: {Count} versions after {From} up to {Latest}", repo, result.Releases.Length, from, latest);
+            _changelog = new(key, result);
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            log.LogWarning("changelog from {Repo} could not be read: {Msg}", repo, ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The CHANGELOG.md sections ("## &lt;version&gt; — &lt;date&gt;", as release.yml's section() finds them) newer than
+    /// <paramref name="from"/> and not newer than <paramref name="latest"/>, newest first; when none is, only the
+    /// latest one. "## Unreleased" and other headings without a version are skipped. The notes are untrusted text, cut
+    /// to <see cref="MaxNotes"/>; the release link is made only from a plain owner/name repo.
+    /// </summary>
+    internal static Changelog ChangelogBetween(string changelog, string repo, string from, string latest)
+    {
+        var urlOk = System.Text.RegularExpressions.Regex.IsMatch(repo, "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");
+        var all = new List<ChangelogRelease>();
+        string? version = null, date = null;
+        var lines = new List<string>();
+        foreach (var raw in changelog.Split('\n').Append("## end"))
+        {
+            var line = raw.TrimEnd('\r');
+            if (!line.StartsWith("## ", StringComparison.Ordinal)) { if (version is not null) lines.Add(line); continue; }
+            if (version is not null)
+            {
+                var notes = string.Join("\n", lines.SkipWhile(string.IsNullOrWhiteSpace).Reverse().SkipWhile(string.IsNullOrWhiteSpace).Reverse());
+                all.Add(new(version, date, urlOk ? $"https://github.com/{repo}/releases/tag/v{version}" : null, Cut(notes)));
+            }
+            lines.Clear();
+            var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            version = fields.Length > 1 && Version.TryParse(fields[1], out _) ? fields[1] : null;
+            var dash = line.IndexOf(" — ", StringComparison.Ordinal);
+            date = dash >= 0 && line[(dash + 3)..].Trim() is { Length: > 0 } d ? d : null;
+        }
+        all.Sort((a, b) => Version.Parse(b.Version).CompareTo(Version.Parse(a.Version)));
+        var newer = all.Where(r => Newer(r.Version, from) && !Newer(r.Version, latest)).ToArray();
+        var shown = newer.Length > 0 ? newer.Take(MaxSections).ToArray() : all.Where(r => r.Version == latest).Take(1).ToArray();
+        if (urlOk) shown = [.. shown.Select(r => r with { Notes = AbsoluteLinks(r.Notes, $"https://github.com/{repo}/blob/v{latest}/") })];
+        return new(from, latest, shown, newer.Length > shown.Length, urlOk ? $"https://github.com/{repo}/releases" : null);
+
+        // a link relative to the repo root ([QNAP](docs/QNAP.md), [x](#anchor)) points at the file at the tag read
+        static string AbsoluteLinks(string notes, string blob) =>
+            System.Text.RegularExpressions.Regex.Replace(notes, @"\]\((?![A-Za-z][A-Za-z0-9+.-]*:)(?!//)([^()\s]{1,2000})\)",
+                m => "](" + blob + (m.Groups[1].Value.StartsWith('#') ? "CHANGELOG.md" + m.Groups[1].Value
+                    : m.Groups[1].Value.StartsWith("./", StringComparison.Ordinal) ? m.Groups[1].Value[2..] : m.Groups[1].Value.TrimStart('/')) + ")");
+
+        static string Cut(string s)
+        {
+            if (s.Length <= MaxNotes) return s;
+            var end = char.IsHighSurrogate(s[MaxNotes - 1]) ? MaxNotes - 1 : MaxNotes;
+            return s[..end] + "…";
+        }
+    }
 
     /// <summary>
     /// Runs adb for the updater, bounded and reaped like every other tool (<see cref="ToolProcess"/>): an install that
@@ -794,9 +1136,22 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     }
 
     internal static bool RetryWithoutStreaming(string output) =>
-        !output.Contains("Success", StringComparison.Ordinal)
-        && !output.Contains("INSTALL_FAILED_", StringComparison.Ordinal)
-        && !output.Contains("INSTALL_PARSE_FAILED_", StringComparison.Ordinal);
+        !output.Contains("Success", StringComparison.Ordinal) && !InstallRefused(output);
+
+    /// <summary>The phone's package manager refused the app (INSTALL_FAILED_..., INSTALL_PARSE_FAILED_...): not a transfer problem.</summary>
+    internal static bool InstallRefused(string output) =>
+        output.Contains("INSTALL_FAILED_", StringComparison.Ordinal) || output.Contains("INSTALL_PARSE_FAILED_", StringComparison.Ordinal);
+
+    /// <summary>
+    /// What to do about a refusal that a setting on the phone causes, for the log and the settings page; null for the
+    /// others. Xiaomi's MIUI and HyperOS refuse installs over adb with INSTALL_FAILED_USER_RESTRICTED while Install via
+    /// USB is off.
+    /// </summary>
+    internal static string? InstallHint(string output) =>
+        output.Contains("INSTALL_FAILED_USER_RESTRICTED", StringComparison.Ordinal)
+            ? "The phone blocks installs over USB: turn on Developer options › Install via USB on it (MIUI, HyperOS), then press "
+              + "Update now and allow the install if the phone asks, or update the app on the phone by hand"
+            : null;
 
     /// <summary>
     /// Whether "dumpsys package" output shows the app installed: true with a version in it, false only when the phone
@@ -814,12 +1169,38 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         System.Text.RegularExpressions.Regex.Match(dumpsys, @"versionName=(\S+)") is { Success: true } m
         && Version.TryParse(latest, out var l) && Version.TryParse(m.Groups[1].Value.Split('-')[0], out var i) && i >= l;
 
-    internal static string[] PhoneTargets(string[] connected, bool appCurrent, string[] retry) =>
-        appCurrent ? connected.Where(retry.Contains).ToArray() : connected;
+    internal static string[] PhoneTargets(string[] connected, bool appCurrent, string[] retry, Func<string, string>? idOf = null) =>
+        appCurrent ? connected.Where(d => retry.Contains(idOf?.Invoke(d) ?? d)).ToArray() : connected;
 
     /// <summary>The phones still waiting for the update: earlier failures not tried now, plus the ones that failed now.</summary>
     internal static string[] NextPhoneRetry(string[] retry, string[] attempted, string[] failed) =>
         retry.Except(attempted).Union(failed).ToArray();
+
+    /// <summary>A phone's failed app installs in a row for one release, when the loop may try it again, and why the last one failed.</summary>
+    internal sealed record PhoneFailure(string Version, int Count, DateTime Next, string Why);
+
+    /// <summary>
+    /// The once-a-minute loop's wait after a phone's first, second, ... failed install in a row; the last one repeats. A
+    /// phone unplugged in the middle of an install is tried again a minute later; one that keeps failing every 6 hours.
+    /// </summary>
+    internal static readonly TimeSpan[] PhoneRetryWaits =
+        [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromHours(1), TimeSpan.FromHours(6)];
+
+    /// <summary>
+    /// The phone's record after another failed install. A refusal by the package manager (<see cref="InstallRefused"/>)
+    /// waits the longest at once: trying again changes nothing until someone changes the phone. Failures for an earlier
+    /// release do not count.
+    /// </summary>
+    internal static PhoneFailure NextPhoneFailure(PhoneFailure? last, string version, string why, bool refused, DateTime now)
+    {
+        var count = last is { } l && l.Version == version ? l.Count + 1 : 1;
+        var wait = refused ? PhoneRetryWaits[^1] : PhoneRetryWaits[Math.Min(count, PhoneRetryWaits.Length) - 1];
+        return new PhoneFailure(version, count, now + wait, why);
+    }
+
+    /// <summary>Whether the once-a-minute loop leaves the phone alone for now. Update now never waits; a new release starts afresh.</summary>
+    internal static bool PhoneWaits(PhoneFailure? last, string version, bool automatic, DateTime now) =>
+        automatic && last is { } l && l.Version == version && now < l.Next;
 
     /// <summary>The asset's file name: the last segment of its download link.</summary>
     internal static string AssetName(string url) => Uri.UnescapeDataString(new Uri(url).Segments[^1]);
@@ -842,6 +1223,13 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         return null;
     }
 
+    /// <summary>True when the cached APK exists on disk and still matches its SHA-256; treats a transient sharing violation during replacement as not ready.</summary>
+    private static bool IsReadyPhoneApk(PhoneApk ready)
+    {
+        try { return File.Exists(ready.Path) && HashMatches(ready.Path, ready.Sha256); }
+        catch (IOException) { return false; }
+    }
+
     /// <summary>True when the file's SHA-256 is the expected one (hex, any case).</summary>
     internal static bool HashMatches(string file, string expectedHex)
     {
@@ -852,19 +1240,15 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     /// <summary>
     /// Downloads a release asset and checks it against the release's SHA256SUMS. A copy that does not match (a damaged
     /// download, or an old partial file kept in the updates folder) is deleted and fetched once more, then refused. A
-    /// release without a checksum file (none so far) is installed as before, with a warning.
+    /// release without a checksum file is refused before anything is downloaded: every release since checksums began
+    /// has one, so a release without it was not made by release.yml, and nothing unchecked is ever installed.
     /// </summary>
-    /// <param name="requireSums">Refuse an asset of a release without a checksum file instead of installing it unchecked (an app update replaces a signed app, so it never goes unchecked).</param>
-    private async Task<string> VerifiedDownloadAsync(string url, string localName, CancellationToken ct, bool requireSums = false)
+    private async Task<string> VerifiedDownloadAsync(string url, string localName, CancellationToken ct)
     {
         var release = _latest!;
-        if (release.Sums is null && requireSums)
-            throw new InvalidOperationException($"release {release.Version} has no SHA256SUMS file, so {localName} cannot be checked and the update was not installed");
+        // the caller logs the reason and shows it next to the update
         if (release.Sums is null)
-        {
-            log.LogWarning("release {Version} has no SHA256SUMS file; {Name} is installed without a checksum check", release.Version, localName);
-            return await DownloadAsync(url, localName, ct);
-        }
+            throw new InvalidOperationException($"release {release.Version} has no SHA256SUMS file, so {localName} cannot be checked and the update was not installed");
         var asset = AssetName(url);
         var sumsName = AssetName(release.Sums);
         string? expected = null;
@@ -937,7 +1321,8 @@ public static class AppRestart
         if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
             // only a framework-dependent agent runs under dotnet; Assembly.Location is empty in a single-file app
             start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, typeof(AppRestart).Assembly.GetName().Name + ".dll"));
-        foreach (var arg in args.Where(a => a != "--restart")) start.ArgumentList.Add(arg);
+        // --open-settings opened the page at the first start; the page already open follows the restart on its own (#1982)
+        foreach (var arg in args.Where(a => a is not "--restart" and not "--open-settings")) start.ArgumentList.Add(arg);
         start.ArgumentList.Add("--restart");
         return start;
     }

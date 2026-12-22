@@ -10,6 +10,11 @@ internal static class ListenTestConfig
     public const string On = """{"controls":{"allowListening":true,"linuxListening":true},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"l","type":"pc-listen"}]}]}""";
     public const string Off = """{"controls":{"allowListening":false,"linuxListening":false},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"l","type":"pc-listen"}]}]}""";
     public const string NoWidget = """{"controls":{"allowListening":true,"linuxListening":true},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"m","type":"media"}]}]}""";
+    /// <summary>The media widget carrying its own Listen button (its "listen" option on), and the same with it off.</summary>
+    public const string MediaListenOn = """{"controls":{"allowListening":true,"linuxListening":true},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"m","type":"media","options":{"listen":true}}]}]}""";
+    public const string MediaListenOff = """{"controls":{"allowListening":true,"linuxListening":true},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"m","type":"media","options":{"listen":false}}]}]}""";
+    public const string MediaListenNoOptIn = """{"controls":{"allowListening":false,"linuxListening":false},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"m","type":"media","options":{"listen":true}}]}]}""";
+    public const string MediaWidget = "p/m";
     /// <summary>Only the old key, as a config from before Linux could listen.</summary>
     public const string OldKeyOnly = """{"controls":{"allowListening":true},"pages":[{"id":"p","enabled":true,"widgets":[{"id":"l","type":"pc-listen"}]}]}""";
 }
@@ -65,6 +70,41 @@ public sealed class ListenOptOutTests : IDisposable
         Assert.Null(store.Save(ListenTestConfig.Off)); // the user turns listening off
         await listening.WaitAsync(TimeSpan.FromSeconds(5));   // the request ends without any packet arriving
         Assert.True(native.Cancelled.Task.IsCompleted);       // and the capture was stopped
+    }
+
+    [Fact]
+    public async Task RevokingThePhonesAccessStopsTheCapture()
+    {
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return;
+        var path = Path.Combine(_dir, "revoked.json");
+        File.WriteAllText(path, ListenTestConfig.On);
+        var native = new StalledCapture();
+        using var deck = new ControlDeck(new ConfigStore(path), native, NullLogger<ControlDeck>.Instance) { ListenCheckMs = 50 };
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        var allowed = true;
+        var listening = deck.Listen(null, ListenTestConfig.Widget, context.Response, CancellationToken.None, () => Volatile.Read(ref allowed));
+        await Task.Delay(150);
+        Assert.False(listening.IsCompleted);
+        Volatile.Write(ref allowed, false); // the phone's key is revoked while it listens
+        await listening.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(native.Cancelled.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task APhoneNoLongerAllowedIsRefusedBeforeTheCaptureStarts()
+    {
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return;
+        var path = Path.Combine(_dir, "refused.json");
+        File.WriteAllText(path, ListenTestConfig.On);
+        var native = new StalledCapture();
+        using var deck = new ControlDeck(new ConfigStore(path), native, NullLogger<ControlDeck>.Instance) { ListenCheckMs = 50 };
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        await deck.Listen(null, ListenTestConfig.Widget, context.Response, CancellationToken.None, () => false)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(403, context.Response.StatusCode);
+        Assert.False(native.Cancelled.Task.IsCompleted); // no capture was started
     }
 
     /// <summary>A response body whose writes block until cancelled: a phone that stopped reading.</summary>
@@ -186,6 +226,15 @@ public sealed class ListenWidgetTests : IDisposable
     {
         if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return;
         Assert.Equal(1, (await Ask(ListenTestConfig.On, ListenTestConfig.Widget)).Listens);
+    }
+
+    [Fact]
+    public async Task AMediaWidgetWithItsListenOptionListens()
+    {
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return;
+        Assert.Equal(1, (await Ask(ListenTestConfig.MediaListenOn, ListenTestConfig.MediaWidget)).Listens);
+        Assert.Equal((403, 0), await Ask(ListenTestConfig.MediaListenOff, ListenTestConfig.MediaWidget)); // option off: no capture
+        Assert.Equal((403, 0), await Ask(ListenTestConfig.MediaListenNoOptIn, ListenTestConfig.MediaWidget)); // desktop opt-in still required
     }
 
     [Fact]

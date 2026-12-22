@@ -12,7 +12,15 @@ using Xunit;
 /// </summary>
 public sealed class ClaudeQuotaScheduleTests : IDisposable
 {
+    private sealed class Clock : TimeProvider
+    {
+        public long Milliseconds;
+        public override long TimestampFrequency => 1_000;
+        public override long GetTimestamp() => Milliseconds;
+    }
+
     private const long Minute = 60_000;
+    private readonly Clock _clock = new();
     private readonly string _dir = Directory.CreateTempSubdirectory("phonebox-claude-schedule-").FullName;
     private readonly FakeAnthropic _api = new();
     private readonly long _t0 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -31,6 +39,7 @@ public sealed class ClaudeQuotaScheduleTests : IDisposable
         ClaudeCachePath = Path.Combine(_dir, "claude-quota.json"),
         CredentialsPath = Creds,
         HttpHandler = _api,
+        ClaudeClock = _clock,
         ReadKeychain = () => _keychain,
     };
 
@@ -71,6 +80,28 @@ public sealed class ClaudeQuotaScheduleTests : IDisposable
     }
 
     [Fact]
+    public async Task AnExtraFolderMarkedNoQuotaGetsNoCardAndNoRequestUntilItIsSwitchedBack()
+    {
+        var remote = Directory.CreateDirectory(Path.Combine(_dir, "remote")).FullName;
+        File.WriteAllText(Path.Combine(remote, ".credentials.json"), SignInJson("token-remote", _t0 + 3_600_000));
+        var work = Directory.CreateDirectory(Path.Combine(_dir, "work")).FullName;
+        File.WriteAllText(Path.Combine(work, ".credentials.json"), SignInJson("token-work", _t0 + 3_600_000));
+        _api.Respond(HttpStatusCode.OK, Usage);
+        var agent = Agent();
+
+        await agent.ExtraClaudeTickAsync([new() { Label = "remote", Dir = remote, NoQuota = true }, new() { Label = "work", Dir = work }], _t0, default);
+
+        var cards = agent.Snapshot();
+        Assert.DoesNotContain(cards, p => p.Id == "claude@remote"); // not even the "no sign-in" card
+        Assert.Single(cards, p => p.Id == "claude@work");
+        Assert.Equal(1, _api.Calls); // the folder kept out of the cards is never asked for its quota
+
+        // switched back: the card is there again, a typo'd folder included
+        await agent.ExtraClaudeTickAsync([new() { Label = "remote", Dir = Path.Combine(_dir, "missing") }], _t0 + 3 * Minute, default);
+        Assert.NotNull(Assert.Single(agent.Snapshot(), p => p.Id == "claude@remote").Error);
+    }
+
+    [Fact]
     public async Task AnExpiredOrMalformedExtraSignInShowsOnItsOwnCardAndIsNeverSent()
     {
         var old = Directory.CreateDirectory(Path.Combine(_dir, "old")).FullName;
@@ -88,6 +119,27 @@ public sealed class ClaudeQuotaScheduleTests : IDisposable
         Assert.Contains("expired", Assert.Single(cards, p => p.Id == "claude@old").Error);
         Assert.NotNull(Assert.Single(cards, p => p.Id == "claude@bad").Error);
         Assert.All(cards.Where(p => p.Id.StartsWith("claude@")), p => Assert.Empty(p.Limits));
+    }
+
+    [Fact]
+    public async Task AnUnchangedSignInFileIsNotOpenedAgainAndASavedOneIs()
+    {
+        // #1559: every open is a moment Claude Code cannot rename its new sign-in over the file on Windows
+        SignIn("token-1", _t0 + 3_600_000);
+        File.SetLastWriteTimeUtc(Creds, DateTime.UtcNow.AddMinutes(-10));
+        _api.Respond(HttpStatusCode.OK, Usage);
+        var agent = Agent();
+        await agent.ClaudeTickAsync(_t0, default);
+        await agent.ClaudeTickAsync(_t0 + 3 * Minute, default);
+        Assert.Equal(2, _api.Calls);
+        Assert.Equal(1, agent._claudeCredentialsText.Opens);
+
+        SignIn("token-2", _t0 + 3_600_000); // the same length: only the time says it was saved
+        File.SetLastWriteTimeUtc(Creds, DateTime.UtcNow.AddMinutes(-5));
+        await agent.ClaudeTickAsync(_t0 + 6 * Minute, default);
+        Assert.Equal(2, agent._claudeCredentialsText.Opens);
+        Assert.Equal(3, _api.Calls);
+        Assert.Equal("token-2", _api.LastToken);
     }
 
     [Fact]
@@ -466,12 +518,15 @@ public sealed class ClaudeQuotaScheduleTests : IDisposable
         SignIn("token-1", _t0 + 7_200_000);
         _api.Respond(HttpStatusCode.TooManyRequests, "{}", retryAfterSeconds: 120);
         var agent = Agent();
-        _api.OnSend = () => Thread.Sleep(2_000); // a slow answer
+        const long responseMs = 2_000;
+        _api.OnSend = () => _clock.Milliseconds += responseMs;
         await agent.ClaudeTickAsync(_t0, default);
         _api.OnSend = null;
-        await agent.ClaudeTickAsync(_t0 + 125_500, default); // 120 + 5 s after the request went out, not after the answer
+
+        var retryAt = _t0 + responseMs + 120_000 + 5_000; // Retry-After plus the safety margin
+        await agent.ClaudeTickAsync(retryAt - 1, default);
         Assert.Equal(1, _api.Calls);
-        await agent.ClaudeTickAsync(_t0 + 128_000, default);
+        await agent.ClaudeTickAsync(retryAt, default);
         Assert.Equal(2, _api.Calls);
     }
 
@@ -506,7 +561,7 @@ public sealed class ClaudeQuotaScheduleTests : IDisposable
         {
             // a second into this pass another agent is told to wait an hour (+5 s); this answer then takes 2 s
             File.WriteAllText(agent.ClaudeSchedulePath, $$"""{"nextAt":{{_t0 + 1_000 + 3_605_000}},"failures":1}""");
-            Thread.Sleep(2_000);
+            _clock.Milliseconds += 2_000;
         };
         await agent.ClaudeTickAsync(_t0, default);
         _api.OnSend = null;
@@ -681,6 +736,13 @@ public sealed class ClaudeQuotaScheduleTests : IDisposable
         Assert.DoesNotContain(agent.Snapshot(), p => p.Id == "claude");
         Assert.Single(log.Lines);
     }
+
+    // #1189: on macOS each CLAUDE_CONFIG_DIR other than ~/.claude has its own Keychain item, named by the folder's hash
+    [Theory]
+    [InlineData("/Users/me/.claude-work")]
+    [InlineData("/Users/me/.claude-work/")]
+    public void AnotherClaudeFolderHasItsOwnKeychainItem(string dir) =>
+        Assert.Equal("Claude Code-credentials-1e91dd84", QuotaMonitor.KeychainServiceFor(dir));
 
     private sealed class ListLog : ILogger<QuotaMonitor>
     {

@@ -13,6 +13,9 @@ async function show(page, widgets, display = { language: 'de' }) {
     }));
   }, { widgets, display });
   await page.reload();
+  // the panel loads the language packs for every other language after boot: a test that asserts another
+  // language's strings waits for that merge instead of racing it
+  await page.waitForFunction(() => window.__pbLocalesReady === true, null, { timeout: 20000 });
 }
 
 test('a small agenda shows relative times in the panel language', async ({ page }) => {
@@ -55,14 +58,70 @@ test('a small agenda shows relative times in the panel language', async ({ page 
   await expect(sub).not.toHaveText(/Heute/);
 });
 
+test('Korean puts "in" and "ago" after the duration and translates its units', async ({ page }) => {
+  await show(page, [{ id: 'nu', type: 'nextup', x: 0, y: 0, w: 6, h: 3, options: {} }], { language: 'ko' });
+  await expect(page.locator('.w-nextup')).toBeVisible();
+  await page.evaluate(async () => {
+    const { D, emit } = await import('/panel/main.js');
+    const start = Date.now() + (11 * 60 + 17) * 60e3;
+    D.calendar = { updated: Date.now(), events: [{ title: 'Review', start, end: start + 60 * 60e3 }] };
+    emit('calendar');
+  });
+  await expect(page.locator('.w-nextup')).toContainText('11시간 17분 후');
+  expect(await page.evaluate(() => window.PhoneBoxI18n.t('time.ago', { dur: '5분' }))).toBe('5분 전');
+});
+
+test('Next up preserves braces in the event title and follows the translated placeholder order', async ({ page }) => {
+  await show(page, [{ id: 'nu', type: 'nextup', x: 0, y: 0, w: 6, h: 3, options: {} }], { language: 'tr' });
+  await expect(page.locator('.w-nextup')).toBeVisible();
+  const startTime = await page.evaluate(async () => {
+    const { D, emit, fmtHM } = await import('/panel/main.js');
+    const now = Date.now();
+    const nextStart = now + 60 * 60e3;
+    D.calendar = { updated: now, events: [
+      { title: 'Current event', start: now - 15 * 60e3, end: now + 15 * 60e3 },
+      { title: 'Review {time}', start: nextStart, end: nextStart + 30 * 60e3 },
+    ] };
+    emit('calendar');
+    return fmtHM(new Date(nextStart));
+  });
+  await expect(page.locator('.nu-meta')).toContainText(`ardından ${startTime} saatinde Review {time}`);
+});
+
 test('the breathe widget greets in the panel language before the first tap', async ({ page }) => {
   await show(page, [{ id: 'br', type: 'breathe', x: 0, y: 0, w: 4, h: 2, options: {} }]);
   await expect(page.locator('.br-w')).toHaveText('Tippen zum Starten');
 });
 
+test('Simplified Chinese GPU cards distinguish power draw, VRAM and shared memory', async ({ page }) => {
+  await show(page, [
+    { id: 'dedicated', type: 'gpu', x: 0, y: 0, w: 4, h: 3, options: { adapter: 0 } },
+    { id: 'integrated', type: 'gpu', x: 4, y: 0, w: 4, h: 3, options: { adapter: 1 } },
+  ], { language: 'zh' });
+
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
+  const dedicatedRows = page.locator('.gd-rows').nth(0).locator('.m-row');
+  await expect(dedicatedRows.locator('span:first-child')).toHaveText(['显存', '共享内存', '功耗', '温度']);
+  await expect(dedicatedRows.filter({ hasText: '功耗' })).toContainText(/\d+ \/ 320 W/);
+  const integratedRows = page.locator('.gd-rows').nth(1).locator('.m-row');
+  await expect(integratedRows.filter({ hasText: '功耗' })).toContainText(/占上限 \d+%/);
+  await expect(page.locator('.gd-chips').nth(0)).toContainText('驱动');
+});
+
+test('Simplified Chinese moon phases and dates render without an English fallback', async ({ page }) => {
+  await show(page, [{ id: 'moon', type: 'moon', x: 0, y: 0, w: 4, h: 3, options: {} }], { language: 'zh' });
+
+  const moon = page.locator('.w-moon');
+  await expect(moon.locator('.w-title')).toHaveText('月相');
+  await expect(moon.locator('.mo-name')).toHaveText(/^(新月|蛾眉月|上弦月|盈凸月|满月|亏凸月|下弦月|残月)$/);
+  await expect(moon.locator('.mo-ill')).toHaveText(/^照亮 \d+%$/);
+  await expect(moon.locator('.mo-next')).toHaveText(/^(今晚|明天|\d+ 天后)(新月|满月)$/);
+});
+
 // A copied English label can pass a key-coverage check, so check the translations and their placeholders too.
 test('every translated key is really translated, and the rest fall back to English', async ({ page }) => {
   await page.goto('/panel/');
+  await page.waitForFunction(() => window.__pbLocalesReady === true, null, { timeout: 20000 });
   const result = await page.evaluate(() => {
     const I18n = window.PhoneBoxI18n;
     const S = I18n.STRINGS;
@@ -96,6 +155,21 @@ test('every translated key is really translated, and the rest fall back to Engli
   expect(result.changedPlaceholders).toEqual([]);
   expect(result.fallback).toBe('English fallback');
   expect(result.translated).toBe('Thêm widget');
+});
+
+test('microphone layouts are translated in every language', async ({ page }) => {
+  await page.goto('/panel/');
+  await page.waitForFunction(() => window.__pbLocalesReady === true, null, { timeout: 20000 });
+  const gaps = await page.evaluate(() => {
+    const { LANGUAGES, CATALOG, STRINGS } = window.PhoneBoxI18n;
+    return LANGUAGES.filter(({ code }) => code !== 'en').flatMap(({ code }) =>
+      [
+        ...['Layout', 'Classic', 'Big', 'Mute only', 'Microphone gain, mute and live activity, with a Mute only layout.']
+          .filter(label => !CATALOG[code]?.[label] || (label !== 'Layout' && CATALOG[code][label] === label)),
+        ...['w.microphoneMuted', 'w.microphoneUnmuted'].filter(key => !STRINGS[code]?.[key] || STRINGS[code][key] === STRINGS.en[key]),
+      ].map(label => `${code}:${label}`));
+  });
+  expect(gaps).toEqual([]);
 });
 
 // Keep dedicated checks for the two established full dictionaries.
@@ -169,6 +243,75 @@ test('the widget catalog translates by its English text (pt-BR)', async ({ page 
   expect(out.desc).toContain('Relógio');
   expect(out.category).toBe('Clima & céu');
   expect(out.untouched).toBe('not in the catalog');
+});
+
+test('the Home Assistant voice settings are translated (pt-BR)', async ({ page }) => {
+  await page.goto('/panel/');
+  const out = await page.evaluate(() => {
+    const I18n = window.PhoneBoxI18n;
+    I18n.setLang('pt-BR');
+    return {
+      name: I18n.tc('Home Assistant voice'),
+      language: I18n.tc("Language (e.g. en-US; blank = the phone's)"),
+      tts: I18n.tc('Speak the Home Assistant response on the phone'),
+    };
+  });
+  expect(out.name).toBe('Voz do Home Assistant');
+  expect(out.language).toBe('Idioma (p. ex. en-US; vazio = idioma do telefone)');
+  expect(out.tts).toBe('Falar a resposta do Home Assistant no telefone');
+});
+
+test('Home Assistant voice errors are translated (pt-BR)', async ({ page }) => {
+  await page.goto('/panel/');
+  const out = await page.evaluate(() => {
+    const I18n = window.PhoneBoxI18n;
+    I18n.setLang('pt-BR');
+    return {
+      widgetDisabled: I18n.t('w.haVoice.widgetDisabled'),
+      setup: I18n.t('w.haVoice.setupRequired'),
+      timeout: I18n.t('w.haVoice.timeout'),
+    };
+  });
+  expect(out.widgetDisabled).not.toContain('not enabled');
+  expect(out.setup).toContain('Configurações');
+  expect(out.timeout).toContain('não respondeu');
+});
+
+test('Home Assistant voice control strings exist in every locale', async ({ page }) => {
+  await page.goto('/panel/');
+  const out = await page.evaluate(async () => {
+    const I18n = window.PhoneBoxI18n;
+    const controlKey = 'w.haVoice.controlOff';
+    const controlLabel = 'Allow voice requests to Home Assistant from the phone';
+    const missingStrings = I18n.LANGUAGES.filter(({ code }) =>
+      code !== 'en' && (
+      typeof I18n.STRINGS[code]?.[controlKey] !== 'string' ||
+      !I18n.STRINGS[code][controlKey].trim() ||
+      I18n.STRINGS[code][controlKey] === I18n.STRINGS.en[controlKey]
+      )
+    ).map(({ code }) => code);
+    const missingCatalog = I18n.LANGUAGES.filter(({ code }) =>
+      code !== 'en' && (!I18n.CATALOG[code]?.[controlLabel]?.trim() ||
+        I18n.CATALOG[code][controlLabel] === controlLabel)
+    ).map(({ code }) => code);
+    const special = {};
+    for (const code of ['pt-BR', 'vi', 'el']) {
+      I18n.setLang(code);
+      special[code] = {
+        message: I18n.t(controlKey),
+        label: I18n.tc(controlLabel),
+      };
+    }
+    return { missingStrings, missingCatalog, special };
+  });
+  expect(out.missingStrings).toEqual([]);
+  expect(out.missingCatalog).toEqual([]);
+  expect(out.special['pt-BR'].message).not.toContain('Turn on');
+  expect(out.special['pt-BR'].label).not.toBe('Allow voice requests to Home Assistant from the phone');
+  expect(out.special.vi.message).not.toContain('Turn on');
+  expect(out.special.vi.label).not.toBe('Allow voice requests to Home Assistant from the phone');
+  expect(out.special.el.message).not.toContain('Turn on');
+  expect(out.special.el.label).not.toBe('Allow voice requests to Home Assistant from the phone');
 });
 
 // A JavaScript object literal keeps the last of two equal keys without a warning, so a key defined twice in one
@@ -350,7 +493,7 @@ test('follow system distinguishes Traditional Chinese and the legacy Indonesian 
 });
 
 
-for (const [language, direction, periods] of [['ar', 'rtl', ['ص', 'م']], ['en', 'ltr', ['am', 'pm']]]) {
+for (const [language, direction, periods] of [['ar', 'rtl', ['ص', 'م']], ['fa', 'rtl', ['ق.ظ.', 'ب.ظ.']], ['en', 'ltr', ['am', 'pm']]]) {
   test(`the clock is centered and keeps time in order (${language})`, async ({ page }) => {
     await page.route('https://api.open-meteo.com/v1/forecast?*', route => route.fulfill({ json: {
       current: { weather_code: 0, is_day: 1, temperature_2m: 16, apparent_temperature: 15 },
@@ -414,13 +557,13 @@ for (const [language, direction, periods] of [['ar', 'rtl', ['ص', 'م']], ['en'
     }
 
     await expect(date).toHaveCSS('direction', direction);
-    await expect(date).toHaveText(language === 'ar' ? /يناير/ : /January/);
+    await expect(date).toHaveText(language === 'ar' ? /يناير/ : language === 'fa' ? /دی/ : /January/);
     await expect(page.locator('#nClock')).toHaveCSS('direction', 'ltr');
     await expect(page.locator('#nDate')).toHaveCSS('direction', direction);
   });
 }
 
-for (const [language, direction, period] of [['ar', 'rtl', 'م'], ['en', 'ltr', 'pm']]) {
+for (const [language, direction, period] of [['ar', 'rtl', 'م'], ['fa', 'rtl', 'ب.ظ.'], ['en', 'ltr', 'pm']]) {
   test(`clock start alignment follows the reading direction for old and new settings (${language})`, async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 720 });
     await page.clock.setFixedTime(new Date(2026, 0, 1, 22, 24, 35));
@@ -528,6 +671,7 @@ test('the Arabic template dialog inserts the saved page title literally', async 
   }, title);
   await page.goto('/settings/#pages');
   await expect(page.locator('#peHead input[type="text"]').nth(1)).toHaveValue(title);
+  await page.locator('#pageSettingsBtn').click();
   await page.locator('#peHead').getByRole('button', { name: 'استبدال بقالب…' }).click();
   await expect(page.locator('#modalBody h3')).toHaveText(`استبدال عناصر صفحة «${title}»`);
 });
@@ -549,7 +693,7 @@ test('the shortcut delete button is localized in Arabic without changing its Eng
   await expect(pushedDelete).toHaveAccessibleName('Delete');
 });
 
-for (const language of ['ar', 'de']) {
+for (const language of ['ar', 'fa', 'de']) {
   test(`the calendar uses localized Monday-first weekday headings (${language})`, async ({ page }) => {
     await show(page, [{ id: 'calendar', type: 'calendar', x: 0, y: 0, w: 4, h: 4 }], { language });
     const headings = await page.evaluate(() => {
@@ -569,6 +713,7 @@ for (const language of ['ar', 'de']) {
 // below are.
 test('every llama-swap panel string is translated, not copied English, and keeps its number slots', async ({ page }) => {
   await page.goto('/panel/');
+  await page.waitForFunction(() => window.__pbLocalesReady === true, null, { timeout: 20000 });
   const problems = await page.evaluate(() => {
     const I18n = window.PhoneBoxI18n;
     const keys = [
@@ -598,6 +743,7 @@ test('every llama-swap panel string is translated, not copied English, and keeps
 // The MQTT widget: its catalog text (widgets.json) and its panel literals (tp), in every non-English dictionary.
 test('every MQTT widget string is translated and not copied English', async ({ page }) => {
   await page.goto('/panel/');
+  await page.waitForFunction(() => window.__pbLocalesReady === true, null, { timeout: 20000 });
   const problems = await page.evaluate(() => {
     const I18n = window.PhoneBoxI18n;
     const catalog = [
@@ -624,3 +770,24 @@ test('every MQTT widget string is translated and not copied English', async ({ p
   expect(problems, 'MQTT widget strings not properly translated:\n' + problems.join('\n')).toEqual([]);
 });
 
+
+// Devices to show on Microphone selection and Output selection (#1234): the option label (widgets.json) and the
+// chooser's message when no picked device is connected (tp), in every non-English dictionary.
+test('every Devices to show string is translated and not copied English', async ({ page }) => {
+  await page.goto('/panel/');
+  await page.waitForFunction(() => window.__pbLocalesReady === true, null, { timeout: 20000 });
+  const problems = await page.evaluate(() => {
+    const I18n = window.PhoneBoxI18n;
+    return I18n.LANGUAGES.filter(({ code }) => code !== 'en').flatMap(({ code }) => {
+      const check = (dict, k) => {
+        const v = (dict || {})[k];
+        if (typeof v !== 'string' || !v.trim()) return [`${code}:${k} (missing)`];
+        if (v === k) return [`${code}:${k} (copied english)`];
+        return [];
+      };
+      return [...check(I18n.CATALOG[code], 'Devices to show (empty = all)'),
+        ...check(I18n.PANEL[code], 'None of the picked devices is connected')];
+    });
+  });
+  expect(problems, 'Devices to show strings not properly translated:\n' + problems.join('\n')).toEqual([]);
+});

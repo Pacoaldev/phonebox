@@ -26,6 +26,7 @@
   <a href="README.hi.md">हिन्दी</a> ·
   <a href="README.cs.md">Čeština</a> ·
   <a href="README.ar.md">العربية</a> ·
+  <a href="README.fa.md">فارسی</a> ·
   <a href="README.zh-Hant.md">中文（繁體）</a>
 </p>
 
@@ -50,7 +51,7 @@ Windows, Linux i macOS. Bez roota, bez konta PhoneBox i bez chmury.</p>
 <p align="center"><img src="hero-0.6.png" width="900" alt="PhoneBox na trzech telefonach"><br>
 <sub>Przykładowe układy z danymi demonstracyjnymi.</sub></p>
 
-PhoneBox łączy pełnoekranową **aplikację Android** z lekkim **agentem na komputer**. Zaprojektuj panel w edytorze wizualnym w przeglądarce: **140+ widżetów**, **30 szablonów**, wiele stron i podgląd na żywo.
+PhoneBox łączy pełnoekranową **aplikację Android** z lekkim **agentem na komputer**. Zaprojektuj panel w edytorze wizualnym w przeglądarce: **140+ widżetów**, **31 szablonów**, wiele stron i podgląd na żywo.
 
 ## Możliwości
 

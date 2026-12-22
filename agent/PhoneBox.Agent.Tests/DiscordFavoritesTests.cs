@@ -235,11 +235,34 @@ public sealed class DiscordFavoritesTests : IDisposable
     });
 
     [Fact]
+    public Task The_channels_Discord_answered_for_are_reported_empty_ones_too() => WithDiscord(async (monitor, discord, ct) =>
+    {
+        Dictionary<string, long> answered = [], asked = [];
+        var reading = monitor.ReadRooms([Room("1", "10"), Room("2", "10"), Room("3", "10")], ct, TimeSpan.FromSeconds(10), answered: answered, asked: asked);
+        var first = await ReadRequest(discord, ct);
+        await Answer(discord, first["nonce"], """{"message":"no access"}""", "ERROR");
+        var second = await ReadRequest(discord, ct);
+        await Answer(discord, second["nonce"], """{"voice_states":[{"nick":"Ada","user":{"id":"7"}}]}""");
+        var third = await ReadRequest(discord, ct);
+        await Answer(discord, third["nonce"], """{"voice_states":[]}""");
+        Assert.Equal(["2"], (await reading).Keys);
+        Assert.Equal(["2", "3"], answered.Keys.Order()); // the refused one keeps its last read until it is stale
+        Assert.Equal(["1", "2", "3"], asked.Keys.Order()); // ...but it was asked, so it waits its turn next time
+        Assert.True(answered["2"] <= answered["3"]); // each answer has its own time
+    });
+
+    [Fact]
     public Task A_slow_Discord_ends_the_pass_instead_of_being_asked_for_every_channel() => WithDiscord(async (monitor, discord, ct) =>
     {
-        var reading = monitor.ReadRooms([.. Enumerable.Range(1, 20).Select(i => Room(i.ToString(), "10"))], ct, TimeSpan.FromMilliseconds(200));
-        Assert.Equal("1", (string?)(await ReadRequest(discord, ct))["args"]!["channel_id"]);
+        var asked = new Dictionary<string, long>();
+        var reading = monitor.ReadRooms([.. Enumerable.Range(1, 20).Select(i => Room(i.ToString(), "10"))], ct, TimeSpan.FromMilliseconds(200), asked: asked);
         Assert.Empty(await reading); // never answered: had it gone on, the 19 other requests would follow
+        Assert.Equal(["1"], asked.Keys); // it counts as asked, so the next pass starts with the 19 others
+        // The 200 ms cover the write too, so on a slow runner the pass may end before the first request is on the pipe
+        // (it then waited 20 s for it here). Either way, nothing but channel 1 is ever asked for.
+        var first = ReadRequest(discord, ct);
+        if (await Task.WhenAny(first, Task.Delay(1000, ct)) != first) return;
+        Assert.Equal("1", (string?)(await first)["args"]!["channel_id"]);
         var more = ReadRequest(discord, ct);
         await Task.Delay(300, ct);
         Assert.False(more.IsCompleted);

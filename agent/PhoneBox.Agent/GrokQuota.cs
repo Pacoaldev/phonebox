@@ -4,15 +4,17 @@ using System.Text.Json;
 namespace PhoneBox.Agent;
 
 /// <summary>
-/// Reads the Grok CLI's saved sign-in and the credit-window JSON from
-/// <c>cli-chat-proxy.grok.com</c>. The token is only parsed here. Nothing in this type refreshes it,
-/// logs it, or puts it on a <see cref="QuotaProvider"/>.
+/// Reads the Grok CLI's saved sign-in, the credit-window JSON from
+/// <c>cli-chat-proxy.grok.com</c>, and the plan usage printed by <c>grok usage --json</c>.
+/// Tokens are only parsed here. Nothing in this type refreshes them, logs them, or puts them on a
+/// <see cref="QuotaProvider"/>. A Grok Build <c>cursor::session</c> is detected so the quota loop can
+/// ask the CLI; that token is never returned as a billing bearer.
 /// </summary>
 internal static class GrokQuota
 {
     internal const string BillingUrl = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
     internal const string SettingsUrl = "https://cli-chat-proxy.grok.com/v1/settings";
-    /// <summary>A token this close to <c>expires_at</c> is not sent. The Grok CLI refreshes it.</summary>
+    /// <summary>A token this close to <c>expires_at</c> is not sent. PhoneBox does not refresh it.</summary>
     internal const long TokenMarginMs = 60_000;
 
     internal enum AuthKind { None, Expired, Ready }
@@ -36,7 +38,9 @@ internal static class GrokQuota
 
     /// <summary>
     /// Picks the SuperGrok entry (<c>https://auth.x.ai::…</c>), then the legacy
-    /// <c>https://accounts.x.ai/sign-in</c> entry. An expired entry is not returned.
+    /// <c>https://accounts.x.ai/sign-in</c> entry. An expired entry is not returned. Of several usable entries of the
+    /// same kind the one that expires last is taken: it is the sign-in the Grok CLI refreshed most recently, while an
+    /// older account's entry stays in the file (#1558).
     /// A management key (<c>xai-</c>) or a cookie header is ignored.
     /// </summary>
     internal static Auth ReadAuth(string json, long nowMs)
@@ -48,6 +52,7 @@ internal static class GrokQuota
         {
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return new Auth(AuthKind.None, null);
             SignIn? preferred = null, legacy = null;
+            long preferredExp = long.MinValue, legacyExp = long.MinValue;
             var expired = false;
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
@@ -55,13 +60,15 @@ internal static class GrokQuota
                 var where = prop.Name.StartsWith("https://auth.x.ai::", StringComparison.Ordinal) ? 1
                     : prop.Name == "https://accounts.x.ai/sign-in" ? 2 : 0;
                 if (where == 0) continue;
-                switch (Classify(prop.Value, nowMs))
+                switch (Classify(prop.Value, nowMs, out var exp))
                 {
-                    case EntryKind.Ready when where == 1 && preferred is null:
+                    case EntryKind.Ready when where == 1 && (preferred is null || exp > preferredExp):
                         preferred = ToSignIn(prop.Value);
+                        preferredExp = exp;
                         break;
-                    case EntryKind.Ready when where == 2 && legacy is null:
+                    case EntryKind.Ready when where == 2 && (legacy is null || exp > legacyExp):
                         legacy = ToSignIn(prop.Value);
+                        legacyExp = exp;
                         break;
                     case EntryKind.Expired:
                         expired = true;
@@ -73,6 +80,52 @@ internal static class GrokQuota
             }
             if ((preferred ?? legacy) is { } chosen) return new Auth(AuthKind.Ready, chosen);
             return new Auth(expired ? AuthKind.Expired : AuthKind.None, null);
+        }
+    }
+
+    /// <summary>
+    /// True when <c>auth.json</c> holds a live Grok Build sign-in (<c>cursor::session</c>).
+    /// The bearer is not returned: billing proxy rejects it, and the quota loop asks <c>grok usage</c> instead.
+    /// </summary>
+    internal static bool HasUnifiedSession(string json, long nowMs)
+    {
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(json); }
+        catch (JsonException) { return false; }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (!doc.RootElement.TryGetProperty("cursor::session", out var entry) || entry.ValueKind != JsonValueKind.Object)
+                return false;
+            return Classify(entry, nowMs, out _) == EntryKind.Ready;
+        }
+    }
+
+    /// <summary>
+    /// The plan window from <c>grok usage --json</c>. Null when the body is not a successful usage reply
+    /// or has neither a percent nor a reset. <c>payAsYouGo.usedCents</c> is spending, not a prepaid balance,
+    /// so it is not copied onto the card.
+    /// </summary>
+    internal static Reading? ParseUsage(string json)
+    {
+        var body = JsonBody(json);
+        if (body is null) return null;
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(body); }
+        catch (JsonException) { return null; }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            if (!string.Equals(Str(doc.RootElement, "status"), "ok", StringComparison.OrdinalIgnoreCase)) return null;
+
+            double? percent = Finite(Prop(doc.RootElement, "usedPercent")) ?? Finite(Prop(doc.RootElement, "used_percent"));
+            var resetsAt = IsoMs(Str(doc.RootElement, "resetsAt") ?? Str(doc.RootElement, "resets_at"));
+            if (percent is null && resetsAt is null) return null;
+
+            var windowSec = UsageWindowSec(Str(doc.RootElement, "period"));
+            var plan = PlanName(Str(doc.RootElement, "plan"));
+            return new Reading(percent is { } p ? Math.Clamp(p, 0, 100) : null, resetsAt, windowSec,
+                WindowLabel(windowSec), plan, null, false);
         }
     }
 
@@ -147,11 +200,13 @@ internal static class GrokQuota
 
     private enum EntryKind { Skip, Expired, Ready }
 
-    private static EntryKind Classify(JsonElement entry, long nowMs)
+    private static EntryKind Classify(JsonElement entry, long nowMs, out long exp)
     {
+        exp = 0;
         var token = Str(entry, "key");
         if (string.IsNullOrEmpty(token) || Rejected(token)) return EntryKind.Skip;
-        if (IsoMs(Str(entry, "expires_at") ?? Str(entry, "expiresAt")) is not { } exp) return EntryKind.Skip;
+        if (IsoMs(Str(entry, "expires_at") ?? Str(entry, "expiresAt")) is not { } expires) return EntryKind.Skip;
+        exp = expires;
         return exp - nowMs < TokenMarginMs ? EntryKind.Expired : EntryKind.Ready;
     }
 
@@ -255,4 +310,22 @@ internal static class GrokQuota
 
     private static string? Str(JsonElement e, string key) =>
         Prop(e, key) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+
+    /// <summary>Weekly is 7 days and monthly is 30, so the existing window labels and pace marker still apply.</summary>
+    private static long? UsageWindowSec(string? period)
+    {
+        if (string.IsNullOrWhiteSpace(period)) return null;
+        if (period.Equals("weekly", StringComparison.OrdinalIgnoreCase)) return 7 * 86400;
+        if (period.Equals("monthly", StringComparison.OrdinalIgnoreCase)) return 30 * 86400;
+        return null;
+    }
+
+    /// <summary>The JSON object in CLI output, skipping any leading or trailing text.</summary>
+    private static string? JsonBody(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 1 << 20) return null;
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        return start >= 0 && end > start ? text[start..(end + 1)] : null;
+    }
 }

@@ -1,13 +1,24 @@
-import { $, API, D, curPage, pages, PANEL_HEADERS, PREVIEW, LOCALE, Q_STYLE, api, bridge, cfg, cfgVersion, configMark, configReadSince, localWriteStored, loadConfig, noteFrameTouch, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, fmtReset, gotoPageRef, gpuMem, gpusOf, h, en, haptic, icon, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortDur, shortGpu, store, switchPc, t, tick, toast, transport, emo, labelled, rich, tp, tpv, quotaText } from '../main.js';
+import { $, API, BROWSER, D, degText, pcDeg, curPage, pages, PANEL_HEADERS, PREVIEW, LOCALE, Q_STYLE, agentClock, ago, api, bridge, cfg, cfgVersion, configMark, configReadSince, localWriteStored, loadConfig, noteFrameTouch, frameSwipe, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, fmtReset, gotoPageRef, gpuMem, gpusOf, h, en, haptic, icon, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortDur, shortGpu, store, switchPc, t, tick, toast, transport, emo, labelled, rich, tp, tpv, quotaText } from '../main.js';
 import { W } from '../registry.js';
-import { canKillAnywhere, dialEl, every } from './helpers.js';
+import { canKillAnywhere, dialEl, emptyHider, every } from './helpers.js';
+import { sameOriginFrame } from '../browser.js';
+import { FRAME_GRACE, spectrumShown, watchSpectrum } from './spectrum.js';
 
 // ---------------------------------------------------------------- phone & PC
 // Your own HTML / CSS / JavaScript in a sandboxed iframe (no access to the panel, the agent or the phone). It gets
-// the panel's data through window.phonebox: phonebox.on('state' | 'push' | 'weather' | 'work' | 'quotas', fn),
-// phonebox.data, and may ask for phonebox.run(shortcutId), phonebox.run(shortcutId, number) (for a key whose settings
+// the panel's data through window.phonebox: phonebox.on('state' | 'push' | 'weather' | 'work' | 'quotas', fn), plus
+// phonebox.on('spectrum', fn) when the widget's "Receive the audio spectrum" option is on (at about 15 fps, only while
+// on screen), phonebox.data, and may ask for phonebox.run(shortcutId), phonebox.run(shortcutId, number) (for a key whose settings
 // give a value range, #677) or phonebox.goto(page). A touch inside the frame tells the panel, at most once a second, so
-// the idle return counts it (#1015); the panel's own touch listeners never see it.
+// the idle return counts it (#1015); the panel's own touch listeners never see it. For the same reason a sideways swipe
+// inside the frame never reaches the pager, so the prelude tells the panel of a quick one, which turns the page as a
+// swipe on the pager would when the widget's "A sideways swipe turns the page" is on (off by default, #1418, so a page
+// whose own sideways gestures don't say so keeps them): not one that starts on something that keeps sideways moves for
+// itself (touch-action, as for the pager, #487, a form control or editable text, or a box that scrolls sideways), and
+// not one whose touchstart, touchmove or touchend the page cancelled (preventDefault): that is read once the event has
+// reached all of the page's own listeners, those it adds to window after the prelude's included. The swipe is measured
+// on the screen: the frame's own coordinates move with it when the swipe drags the pager along.
+// Only the panel's own window may send it data: another frame (a plugin's, say) can post to this one too.
 // A dragged slider calls run(id, value) for every move. The prelude sends one value per key at most every VALUE_GAP ms,
 // always the newest, and the last one when the moves stop, so the key ends where the slider did. The agent itself
 // refuses more than 4 values a second for one key (429). The pace runs on performance.now(), so a change of the wall
@@ -23,12 +34,25 @@ run:function(id,v){id=String(id);if(v===undefined||v===null)return post({phonebo
 var now=performance.now(),q=vals[id]||(vals[id]={at:-1e9});q.v=v;q.asked=last=Math.max(performance.timeOrigin+now,last+0.001);if(q.timer)return;var wait=q.at+${VALUE_GAP}-now;
 if(wait<=0){q.at=now;return post({phonebox:'run',id:id,value:v,asked:q.asked})}
 q.timer=setTimeout(function(){q.timer=0;q.at=performance.now();post({phonebox:'run',id:id,value:q.v,asked:q.asked})},wait)},
-goto:function(p){parent.postMessage({phonebox:'goto',page:p},'*')}};
+goto:function(p){parent.postMessage({phonebox:'goto',page:p},'*')},
+attention:function(on){asking=on===true;post({phonebox:'attention',on:asking})}};var asking=false;
 var touched=-1e9,touch=function(){var now=performance.now();if(now-touched<1000)return;touched=now;post({phonebox:'touch'})};
 addEventListener('pointerdown',touch,{capture:true,passive:true});addEventListener('touchstart',touch,{capture:true,passive:true});
-addEventListener('pagehide',function(){for(var id in vals){var q=vals[id];if(q.timer){clearTimeout(q.timer);q.timer=0;post({phonebox:'run',id:id,value:q.v,asked:q.asked})}}});
-addEventListener('message',function(e){var m=e.data;if(!m||m.phonebox!=='data')return;data[m.kind]=m.value;(subs[m.kind]||[]).forEach(function(f){try{f(m.value)}catch(err){console.error(err)}})});})();<\/script>`;
+var sw=null,keeps=function(n){for(;n&&n.nodeType===1;n=n.parentElement){if(n.matches('input,textarea,select,[contenteditable]'))return true;var cs=getComputedStyle(n),ta=cs.touchAction;
+if(ta!=='auto'&&ta!=='manipulation'&&!/pan-(x|left|right)/.test(ta))return true;if(/auto|scroll/.test(cs.overflowX)&&n.scrollWidth>n.clientWidth)return true}return false},
+after=function(e,f){setTimeout(function(){f(e.defaultPrevented)},0)};
+addEventListener('touchstart',function(e){var s=sw=e.touches.length===1&&!keeps(e.target)?{x:e.touches[0].screenX,y:e.touches[0].screenY,t:Date.now()}:null;
+after(e,function(no){if(no&&s)s.no=1})},{capture:true,passive:true});
+addEventListener('touchmove',function(e){var s=sw;if(e.touches.length!==1)sw=null;after(e,function(no){if(no&&s)s.no=1})},{capture:true,passive:true});
+addEventListener('touchcancel',function(){sw=null},{capture:true,passive:true});
+addEventListener('touchend',function(e){var s=sw,t=Date.now();sw=null;if(!s||e.changedTouches.length!==1)return;var dx=e.changedTouches[0].screenX-s.x,dy=e.changedTouches[0].screenY-s.y;
+after(e,function(no){if(!no&&!s.no&&t-s.t<700&&Math.abs(dx)>=40&&Math.abs(dx)>Math.abs(dy)*1.3)post({phonebox:'swipe',dir:dx<0?1:-1})})},{capture:true,passive:true});
+addEventListener('pagehide',function(){if(asking){asking=false;post({phonebox:'attention',on:false})}for(var id in vals){var q=vals[id];if(q.timer){clearTimeout(q.timer);q.timer=0;post({phonebox:'run',id:id,value:q.v,asked:q.asked})}}});
+addEventListener('message',function(e){var m=e.data;if(e.source!==parent||!m||m.phonebox!=='data')return;data[m.kind]=m.value;(subs[m.kind]||[]).forEach(function(f){try{f(m.value)}catch(err){console.error(err)}})});})();<\/script>`;
 export const HTML_KINDS = ['state', 'push', 'weather', 'work', 'quotas'];
+// About 15 frames a second (~66.7 ms on the 30 fps live stream, with a few ms for timer jitter) so custom pages do not
+// get flooded at 30 fps while staying smooth.
+export const HTML_SPECTRUM_GAP = 62;
 
 const httpUrl = (v) => (typeof v === 'string' && /^https?:\/\/[^\s]+$/i.test(v.trim()) ? v.trim() : '');
 
@@ -43,6 +67,12 @@ export const webPagesAllowed = !(androidVersion < 7);
 function webFrame(box, url) {
   if (!webPagesAllowed) {
     box.append(h('div', 'empty', tp('A web page needs Android 7 or later')));
+    return null;
+  }
+  // In a browser panel (#41) a page on the panel's own address would load with the panel's session cookie and could
+  // read and drive the panel: it is not shown. In the apps the panel has an address of its own, so this never matches.
+  if (BROWSER && sameOriginFrame(url)) {
+    box.append(h('div', 'empty', t('bp.frame')));
     return null;
   }
   const frame = h('iframe', 'html-frame');
@@ -94,12 +124,12 @@ function pumpValue(id, st) {
 
 W.html = {
   needs: HTML_KINDS,
-  create(box, { o, page }) {
+  create(box, { o, page, attention }) {
     if (o.transparent) box.classList.add('bare-html');
     const url = httpUrl(o.url);
     if (url) {
       webFrame(box, url);
-      return { update() {}, destroy() {} };
+      return { needs: [], update() {}, destroy() {} };
     }
     const frame = h('iframe', 'html-frame');
     frame.setAttribute('sandbox', 'allow-scripts');
@@ -109,8 +139,25 @@ W.html = {
     const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
     frame.srcdoc = HTML_PRELUDE.replace('__PB_FRAME__', token) + (o.html || '');
     box.append(frame);
+    const wantsSpectrum = o.spectrum === true;
+    // Share Spectrum bars' capture keep-alive and visibility check so a Custom HTML widget counts only while on screen.
+    const unwatchSpectrum = wantsSpectrum ? watchSpectrum(box, page) : null;
+    let loaded = false, lastSpecSent = -Infinity, lastSpecAt = null;
     const send = (kind) => { if (D[kind] != null) try { frame.contentWindow?.postMessage({ phonebox: 'data', kind, value: D[kind] }, '*'); } catch (_) {} };
-    frame.addEventListener('load', () => HTML_KINDS.forEach(send));
+    const sendSpectrum = () => {
+      if (!wantsSpectrum || !loaded || !D.spectrum || !spectrumShown(box, page)) return;
+      if (D.spectrumAt == null || Date.now() - D.spectrumAt > FRAME_GRACE || D.spectrumAt === lastSpecAt) return;
+      const now = performance.now();
+      if (now - lastSpecSent < HTML_SPECTRUM_GAP) return;
+      lastSpecSent = now;
+      lastSpecAt = D.spectrumAt;
+      send('spectrum');
+    };
+    frame.addEventListener('load', () => {
+      loaded = true;
+      HTML_KINDS.forEach(send);
+      sendSpectrum();
+    });
     let gone = false;
     const onMsg = (e) => {
       if (!e.data || (e.source !== frame.contentWindow && e.data.frame !== token)) return;
@@ -121,14 +168,23 @@ W.html = {
         else if (typeof m.value === 'number' && Number.isFinite(m.value)) runValue(m.id, m.value, m.asked);
       }
       if (m.phonebox === 'goto') gotoPageRef(m.page);
+      // in a Smart Stack: show this card while its page asks (#1491); anywhere else the call does nothing
+      if (m.phonebox === 'attention' && !gone) attention?.(m.on === true);
       // a touch inside the frame (#1015), at most one a second: only while this widget's page is the one on screen
       if (m.phonebox === 'touch' && pages[curPage] === page) noteFrameTouch();
+      // a sideways swipe inside the frame, which the pager never sees: only with the widget's option on, and only from the
+      // page on screen
+      if (m.phonebox === 'swipe' && o.swipe === true && (m.dir === 1 || m.dir === -1) && pages[curPage] === page) frameSwipe(m.dir);
     };
     window.addEventListener('message', onMsg);
     return {
-      update(kind) { if (HTML_KINDS.includes(kind)) send(kind); },
+      needs: wantsSpectrum ? [...HTML_KINDS, 'spectrum'] : HTML_KINDS,
+      update(kind) {
+        if (kind === 'spectrum') sendSpectrum();
+        else if (HTML_KINDS.includes(kind)) send(kind);
+      },
       // a moment more for the value a removed frame sends as it unloads
-      destroy() { gone = true; setTimeout(() => window.removeEventListener('message', onMsg), 1000); },
+      destroy() { gone = true; unwatchSpectrum?.(); setTimeout(() => window.removeEventListener('message', onMsg), 1000); },
     };
   },
 };
@@ -250,6 +306,8 @@ W.batteries = {
       lastKey = key;
       if (!data && !devices.length) { list.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
       if (!devices.length) { list.replaceChildren(h('div', 'empty', tp('No wireless devices report a battery level'))); return; }
+      // Keep the bars aligned and reserve room for a bolt only while a displayed device is charging.
+      list.classList.toggle('has-charging', devices.some(d => d.charging));
       list.replaceChildren(...devices.map((d) => {
         const col = d.level <= low ? '#ef4444' : d.level <= low * 2 ? '#f59e0b' : '#22c55e';
         const row = h('div', 'bt-row' + (d.level <= low ? ' low' : ''),
@@ -370,7 +428,30 @@ const dcShareAct = async (action, pid) => {
   } catch (_) { toast(t('panel.pcNoAnswer'), 'err'); } finally { clearTimeout(timer); }
 };
 const dcLive = () => h('span', 'dcf-badge', t('w.discord.live'));
+// what the agent's soundboard codes mean (PlaySoundAsync); 'refused' shows Discord's own words instead
+const DC_SOUND_ERRORS = { off: 'w.discord.soundsControl', noCall: 'w.discord.soundsJoin', unknown: 'w.discord.failed', notConnected: 'panel.connecting' };
 const dcVisible = (box, page) => box.isConnected && !document.hidden && pages[curPage] === page && !box.closest('.stack-item:not(.active)');
+// Tells the agent which servers' voice channels a widget shows (ids it listed), so it reads who is in them too
+// (DiscordMonitor.Watch). Called only while the widget is on screen: sent on a change and renewed every 10 s, well
+// within the 30 s the agent keeps a server, so a closed one (or a widget off screen) stops being read soon after.
+// A failure costs only the counts on those channels.
+const dcWatcher = () => {
+  let last = '', at = 0;
+  return (gids) => {
+    // the agent keeps only ids it listed (a server without an id is grouped by name here and never asked for)
+    const key = [...new Set(gids.filter(Boolean))].sort().map(encodeURIComponent).join(',');
+    if (key === last && (!key || Date.now() - at < 10000)) return;
+    last = key; at = Date.now();
+    if (key) api('/discord/watch?guilds=' + key, 'POST', 5000).catch(() => {});
+  };
+};
+
+// How many are in a voice channel: the people of a favourite, or the number the agent sends for a channel of a server
+// that is only open here (DiscordFavorites.Shown). Null when nobody is in it or it was not read.
+const dcCount = (c) => {
+  const n = c.people?.length || c.count || 0;
+  return n ? labelled(h('small', 'dc-count', '👥 ' + n), t('w.discord.inVoice', { n })) : null;
+};
 
 // The Discord widget's "side by side" layout (layout: focus), sized for a tablet or a large widget: on the left the server switcher (with the
 // servers used lately), the channel you are in with who is there, and round call buttons (mic, sound, screen share,
@@ -383,6 +464,8 @@ const dcFocus = {
     let sel = null, picking = false, seenChannel = null, lastView = '';
     let tab = 'chan', share = null, shareBusy = null, shareWaiting = 0, shareNext = 0;
     let chat = null, chatPick = false, pickGuild = null, chatAsked = 0, chatWaiting = 0, chatNext = 0;
+    let sounds = null, soundBusy = null, soundsAsked = 0, soundsWaiting = 0, soundsNext = 0, soundsFor;
+    const watch = dcWatcher();
     const load = async () => { try { data = await api('/discord'); } catch (_) {} };
     const act = async (action, channel) => {
       if (busy) return; // one press at a time: a double tap must not toggle twice
@@ -416,10 +499,21 @@ const dcFocus = {
         if (n === chatAsked) chat = { ...c, forGuild };
       } catch (_) {} finally { chatWaiting--; }
     };
+    // The soundboard: only asked for while its tab is on screen (the agent reads Discord only while you are in a voice
+    // channel, and keeps the list a little while)
+    const loadSounds = async () => {
+      const n = ++soundsAsked;
+      soundsWaiting++;
+      try {
+        const r = await api('/discord/sounds', undefined, 8000);
+        if (n === soundsAsked && tab === 'sounds') sounds = r;
+      } catch (_) {} finally { soundsWaiting--; }
+    };
     const openTab = (to) => {
       // leaving the share view: the shared app's name and the window list are not kept around
       if (tab === 'share' && to !== 'share' && share) share = { ...share, name: null, apps: null };
       tab = to; picking = false; chatPick = false; pickGuild = null;
+      if (to === 'sounds') { sounds = null; soundsNext = Date.now() + 10000; soundsFor = data?.snapshot?.channelId || null; loadSounds().then(() => render(true)); }
       if (to === 'chat') { chat = null; loadChat().then(() => render(true)); }
       if (to === 'share') loadShare(true).then(() => render(true));
       render(true);
@@ -449,6 +543,24 @@ const dcFocus = {
       return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' }) + ' ' + time;
     };
     const note = (text) => h('div', 'dcf-note', text);
+    // One sound at a time; Discord's own refusal (its cooldown, Nitro for another server's sound) is shown as it says it
+    const playSound = async (snd) => {
+      if (soundBusy) return;
+      haptic();
+      soundBusy = snd.id + ':' + (snd.guildId || ''); render(true);
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      try {
+        const r = await fetch(`${API}/discord/sound?id=${encodeURIComponent(snd.id)}` + (snd.guildId ? '&guild=' + encodeURIComponent(snd.guildId) : ''),
+          { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS, signal: ctl.signal });
+        if (!r.ok) {
+          const { code, error } = await r.json().catch(() => ({}));
+          toast(code === 'refused' && error ? error : t(DC_SOUND_ERRORS[code] || 'w.discord.failed'), 'err');
+          if (code === 'unknown' || code === 'noCall') await loadSounds();
+        }
+      } catch (_) { toast(t('panel.pcNoAnswer'), 'err'); } finally { clearTimeout(timer); }
+      soundBusy = null; render(true);
+    };
     const visible = () => dcVisible(box, page);
     // Who is speaking changes several times a second: that only moves the ring on the chips already drawn.
     const rings = new Map();
@@ -537,6 +649,30 @@ const dcFocus = {
       return out;
     };
 
+    const soundsPanel = (servers, sname) => {
+      const c = sounds;
+      if (!c) return [note(t('w.loading'))];
+      if (!c.ready) return [note(c.code === 'noCall' ? t('w.discord.soundsJoin') : c.code === 'unavailable' ? t('w.discord.soundsUnavailable') + (c.error ? ': ' + c.error : '')
+        : c.code === 'off' ? t('w.discord.turnOn') : c.error || t('panel.connecting'))];
+      if (!c.sounds?.length) return [note(t('w.discord.soundsNone'))];
+      // Discord's own sounds first, then each server's, the server you are in before the others
+      const here = data.snapshot?.channelId ? data.snapshot.channels.find((x) => x.id === data.snapshot.channelId)?.guildId : null;
+      const groups = new Map();
+      for (const snd of c.sounds) { const g = snd.guildId || ''; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(snd); }
+      const order = [...groups.keys()].sort((a, b) => (a !== '') - (b !== '') || (b === here) - (a === here));
+      const out = c.control ? [] : [note(t('w.discord.soundsControl'))];
+      for (const g of order) {
+        out.push(h('div', 'dcf-cap', g ? (servers.has(g) ? sname(g) : t('w.discord.otherServer')) : 'Discord'));
+        out.push(h('div', 'dcf-grid dcf-sounds', ...groups.get(g).map((snd) => {
+          const key = snd.id + ':' + (snd.guildId || '');
+          const b = h('button', 'dcf-snd' + (soundBusy === key ? ' busy' : ''), h('span', 'dcf-sndi', snd.emoji ? emo(snd.emoji) : icon('volume-2')), h('span', null, snd.name));
+          if (c.control && !soundBusy) b.addEventListener('click', () => playSound(snd)); else b.disabled = true;
+          return b;
+        })));
+      }
+      return out;
+    };
+
     const renderFocus = (s, ctl) => {
       const joinControl = data.joinControl ?? ctl;
       // screen share switched off (or the Discord widget's Control): nothing of it is kept, the shared app's name included
@@ -615,7 +751,10 @@ const dcFocus = {
       if (!showChannels) picking = false;
       const left = h('div', 'dcf-left', showChannels ? h('div', 'dcf-top', switcher, ...recents) : null, mid,
         h('div', 'dcf-calls' + (calls.length > 3 ? ' many' : ''), ...calls));
-      const tabs = hasShare || hasChat ? h('div', 'dcf-tabs', ...[['chan', 'w.discord.channelsTab'], hasChat && ['chat', 'w.discord.chat'], hasShare && ['share', 'w.discord.share']]
+      // the soundboard plays in the voice channel you are in: its tab shows while you are in one
+      const hasSounds = !!s.channelId;
+      if (tab === 'sounds' && !hasSounds) tab = 'chan';
+      const tabs = hasShare || hasChat || hasSounds ? h('div', 'dcf-tabs', ...[['chan', 'w.discord.channelsTab'], hasSounds && ['sounds', 'w.discord.soundsTab'], hasChat && ['chat', 'w.discord.chat'], hasShare && ['share', 'w.discord.share']]
         .filter(Boolean).map(([k, key]) => {
           const b = h('button', 'dcf-tab' + (tab === k ? ' on' : ''), t(key),
             (k === 'chat' && data.chatUnread && tab !== 'chat') || (k === 'share' && live) ? h('span', 'dcf-dot') : null);
@@ -625,6 +764,7 @@ const dcFocus = {
       let right;
       if (tab === 'chat') right = h('div', 'dcf-right chat', tabs, ...chatPanel());
       else if (tab === 'share') right = h('div', 'dcf-right', tabs, ...sharePanel());
+      else if (tab === 'sounds') right = h('div', 'dcf-right', tabs, ...soundsPanel(servers, sname));
       else if (picking) {
         right = h('div', 'dcf-right', tabs, h('div', 'dcf-cap', t('w.discord.servers')), h('div', 'dcf-grid', ...[...servers.keys()].map((g) => {
           const b = h('button', 'dcf-srv' + (g === sel ? ' cur' : ''), gico(g), h('span', null, sname(g)));
@@ -636,7 +776,9 @@ const dcFocus = {
         const chans = showChannels ? [...(servers.get(sel) || [])].sort((a, b) => (b.id === s.channelId) - (a.id === s.channelId)) : [];
         right = h('div', 'dcf-right', tabs, showChannels ? h('div', 'dcf-cap', t('w.discord.channelsOf', { name: sel ? sname(sel) : '' })) : null,
           showChannels ? h('div', 'dcf-grid', ...chans.map((c) => {
-            const b = h('button', 'dcf-chan' + (c.id === s.channelId ? ' cur' : '') + (busy === 'join' + c.id ? ' busy' : ''), icon('volume-2'), h('span', null, c.name));
+            // how many are in it, when the agent read it (this server while it shows here, and the favourites)
+            const b = h('button', 'dcf-chan' + (c.id === s.channelId ? ' cur' : '') + (busy === 'join' + c.id ? ' busy' : ''), icon('volume-2'), h('span', null, c.name),
+              dcCount(c));
             if (joinControl && !busy && c.id !== s.channelId) b.addEventListener('click', () => act('join', c.id));
             return b;
           })) : null);
@@ -663,7 +805,7 @@ const dcFocus = {
     const render = (force = false) => {
       const s0 = data?.snapshot;
       const quiet = s0?.members ? { ...data, snapshot: { ...s0, members: s0.members.map(({ speaking, ...m }) => m) } } : data;
-      const key = JSON.stringify([quiet, busy, box.clientHeight, box.clientWidth, sel, picking, tab, share, shareBusy, tab === 'chat' ? chat : null, chatPick, pickGuild]);
+      const key = JSON.stringify([quiet, busy, box.clientHeight, box.clientWidth, sel, picking, tab, share, shareBusy, tab === 'chat' ? chat : null, chatPick, pickGuild, tab === 'sounds' ? sounds : null, soundBusy]);
       if (!force && key === lastKey) { ring(); return; }
       lastKey = key;
       rings.clear();
@@ -697,11 +839,23 @@ const dcFocus = {
       chatNext = Date.now() + 2000;
       loadChat().then(() => render());
     };
+    // the sounds every 10 s while their tab is on screen (the agent keeps Discord's list for 30 s), and at once when the
+    // channel you are in changes; off the tab nothing is asked and the list is dropped
+    const pollSounds = () => {
+      if (tab !== 'sounds') { sounds = null; return; }
+      if (soundsWaiting || soundBusy || !visible()) return;
+      const channel = data?.snapshot?.channelId || null;
+      if (channel === soundsFor && Date.now() < soundsNext) return;
+      soundsFor = channel; soundsNext = Date.now() + 10000;
+      loadSounds().then(() => render());
+    };
     // 'fast' (every 250 ms) drives the asking; 'tick' (every second) also redraws when the widget's size changes
     return { update: (kind) => {
-      poll(); pollShare(); pollChat();
+      poll(); pollShare(); pollChat(); pollSounds();
       if (kind !== 'fast') render();
       if (!data?.snapshot?.connected) return;
+      // the chosen server's voice channels are on screen: the agent reads who is in them too
+      if (visible()) watch(tab === 'chan' && !picking && sel && o.channels !== false ? [sel] : []);
       // the request is for a Discord widget on the page itself, not a Smart Stack card (as in the list layout)
       const to = box.closest('.stack-item') ? null : dcTake(page, visible());
       if ((to === 'share' && data.share) || (to === 'chat' && data.chat)) openTab(to);
@@ -738,6 +892,31 @@ const dcTake = (page, shown) => {
 W['discord-bar'] = {
   needs: ['tick', 'fast'],
   create(box, { o, page, reflow }) {
+    const renderBackground = () => {
+      const mode = o.backgroundMode;
+      if (mode === 'custom' || mode === 'theme') box.dataset.discordBarBackground = mode;
+      else delete box.dataset.discordBarBackground;
+      if (mode === 'custom') {
+        const colour = typeof o.backgroundColor === 'string' && /^#[0-9a-f]{6}$/i.test(o.backgroundColor)
+          ? o.backgroundColor : '#20232b';
+        const parts = colour.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+        box.style.setProperty('--discord-bar-bg-rgb', parts.join(', '));
+        // the text follows the colour, not the theme: dark on a light colour, light on a dark one (relative luminance)
+        // Only where the colour is what is behind the text: a borderless tile drops it, and at a low Widget fill the page
+        // shows through, so the theme's own text colour stays there.
+        const fill = parseFloat(getComputedStyle(box).getPropertyValue('--tile-fill'));
+        if (box.dataset.widgetSurface === 'borderless' || (fill >= 0 && fill < 0.5)) delete box.dataset.discordBarInk;
+        else {
+          const lin = parts.map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+          box.dataset.discordBarInk = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2] > 0.179 ? 'dark' : 'light';
+        }
+      } else {
+        box.style.removeProperty('--discord-bar-bg-rgb');
+        delete box.dataset.discordBarInk;
+      }
+    };
+    renderBackground();
+    const callButtons = o.callButtons === true;
     let data = null, lastKey = '', busy = null;
     let share = null, shareBusy = false, shareWaiting = false, shareNext = 0;
     const rings = new Map();
@@ -767,7 +946,26 @@ W['discord-bar'] = {
     // Start hidden where it may hide, so the widgets around it don't jump when the first answer says you are not in a
     // channel; the page gives its rows away once every widget is in place.
     if (canHide) { box.hidden = true; queueMicrotask(() => { if (!destroyed) reflow(); }); }
+    const renderCallButtons = (s, ctl, force) => {
+      const key = JSON.stringify([s.channelId, s.channelName, !!s.muted, !!s.deafened, !!ctl, busy]);
+      if (!force && key === lastKey) return;
+      lastKey = key;
+      const callBtn = (kind) => {
+        const { on, ic, label } = dcCall(kind, s);
+        const b = h('button', `dcb-btn ${kind}` + (on ? ' on' : '') + (busy === kind ? ' busy' : ''), icon(ic), h('span', 'dcb-l', label));
+        b.setAttribute('aria-label', t(kind === 'mute' ? 'w.discord.mic' : 'w.discord.sound'));
+        b.setAttribute('aria-pressed', String(on));
+        b.title = label;
+        if (ctl && !busy) b.addEventListener('click', () => act(kind)); else b.disabled = true;
+        return b;
+      };
+      const controls = h('div', 'dcb-call-buttons', callBtn('mute'), callBtn('deafen'));
+      controls.setAttribute('role', 'group');
+      controls.setAttribute('aria-label', s.channelName || t('w.discord.mic') + ' / ' + t('w.discord.sound'));
+      box.replaceChildren(controls);
+    };
     const render = (force = false) => {
+      renderBackground();
       const s = data?.snapshot;
       if (!s?.channelId || !data.enabled || !s.connected) {
         if (canHide) {
@@ -784,25 +982,26 @@ W['discord-bar'] = {
       }
       shownIn = true; awaySince = 0;
       hide(false);
+      const ctl = data.control;
+      if (callButtons) { renderCallButtons(s, ctl, force); return; }
       const live = !!share?.active;
       const quiet = { ...s, members: s.members.map(({ speaking, ...m }) => m), notifications: null };
-      const key = JSON.stringify([quiet, data.control, data.share, data.shareState, data.chat, data.chatUnread, busy, live, share?.name, shareBusy]);
+      const key = JSON.stringify([quiet, data.control, data.share, data.shareState, data.chatTab, data.chatUnread, busy, live, share?.name, shareBusy]);
       if (!force && key === lastKey) { for (const m of s.members) rings.get(m.id)?.classList.toggle('speaking', !!m.speaking); return; }
       lastKey = key;
       rings.clear();
-      const ctl = data.control;
-      const here = s.channels.find((c) => c.id === s.channelId);
-      const av = (m) => dcIco(m.avatar && dcImg('user', m.id, m.avatar), m.name, 'dcb-av');
-      const chips = s.members.map((m) => h('span', 'dcb-chip' + (m.speaking ? ' speaking' : ''), av(m), h('span', null, m.name)));
-      const stack = s.members.slice(0, 5).map((m) => { const a = av(m); if (m.speaking) a.classList.add('speaking'); return a; });
-      // one ring entry per member: the chip (names shown) or the stacked avatar, whichever the size shows
-      s.members.forEach((m, i) => rings.set(m.id, { classList: { toggle: (c, v) => { chips[i].classList.toggle(c, v); stack[i]?.classList.toggle(c, v); } } }));
       const btn = (kind) => {
         const { on, ic, label } = dcCall(kind, s);
         const b = labelled(h('button', `dcb-btn ${kind}` + (on ? ' on' : '') + (busy === kind ? ' busy' : ''), icon(ic), h('span', 'dcb-l', label)), label);
         if (ctl && !busy) b.addEventListener('click', () => act(kind)); else b.disabled = true;
         return b;
       };
+      const here = s.channels.find((c) => c.id === s.channelId);
+      const av = (m) => dcIco(m.avatar && dcImg('user', m.id, m.avatar), m.name, 'dcb-av');
+      const chips = s.members.map((m) => h('span', 'dcb-chip' + (m.speaking ? ' speaking' : ''), av(m), h('span', null, m.name)));
+      const stack = s.members.slice(0, 5).map((m) => { const a = av(m); if (m.speaking) a.classList.add('speaking'); return a; });
+      // one ring entry per member: the chip (names shown) or the stacked avatar, whichever the size shows
+      s.members.forEach((m, i) => rings.set(m.id, { classList: { toggle: (c, v) => { chips[i].classList.toggle(c, v); stack[i]?.classList.toggle(c, v); } } }));
       let screen = null;
       if (live) {
         screen = labelled(h('button', 'dcb-btn share live' + (shareBusy ? ' busy' : ''), icon('screen-share-off'), h('span', 'dcb-l', t('w.discord.shareStop'))), t('w.discord.shareStop'));
@@ -813,17 +1012,20 @@ W['discord-bar'] = {
         screen.addEventListener('click', () => { haptic(); dcOpen('share'); });
       }
       let chatB = null;
-      if (data.chat) {
+      if (data.chatTab) {
         chatB = labelled(h('button', 'dcb-btn chat', icon('message-square'), h('span', 'dcb-l', t('w.discord.chat')), data.chatUnread ? h('span', 'dcb-dot') : null), t('w.discord.chat'));
         chatB.addEventListener('click', () => { haptic(); dcOpen('chat'); });
       }
       const btns = [btn('mute'), btn('deafen'), screen, chatB, btn('leave')].filter(Boolean);
+      // a member list scrolled by hand (tall bars) stays where it was when someone joins or leaves
+      const scrolled = box.querySelector('.dcb-chips')?.scrollTop || 0;
       box.replaceChildren(h('div', 'dcb' + (live ? ' live' : ''),
         h('div', 'dcb-info',
           h('div', 'dcb-head', icon('volume-2', 'dcb-vi'), h('b', 'dcb-name', s.channelName || ''), live ? h('span', 'dcb-badge', t('w.discord.live')) : null, here?.guild ? h('span', 'dcb-guild', here.guild) : null),
           h('div', 'dcb-chips', ...chips),
           h('div', 'dcb-stack', ...stack, s.members.length > 5 ? h('span', 'dcb-av dcb-more', '+' + (s.members.length - 5)) : null)),
         h('div', 'dcb-btns n' + btns.length, ...btns)));
+      if (scrolled) { const list = box.querySelector('.dcb-chips'); if (list) list.scrollTop = scrolled; }
     };
     const visible = () => dcVisible(box, page);
     let next = 0, asking = false, shown = false;
@@ -844,7 +1046,356 @@ W['discord-bar'] = {
       loadShare().then(() => render());
     };
     // 'fast' also counts down the grace period before hiding
-    return { update: (kind) => { if (destroyed) return; poll(); pollShare(); if (kind !== 'fast' || awaySince) render(); }, destroy: () => { destroyed = true; } };
+    return { update: (kind) => { if (destroyed) return; poll(); if (!callButtons) pollShare(); if (kind !== 'fast' || awaySince) render(); }, destroy: () => { destroyed = true; } };
+  },
+};
+
+const dcEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Match @<name> as a whole word (not inside an email or as a prefix of a longer name like @al matching @alan).
+const dcMentions = (text, name) => {
+  if (!text || !name) return false;
+  return new RegExp(`(?:^|[\\s([{"'“‘])@${dcEsc(String(name).trim())}(?=$|[^\\p{L}\\p{N}_])`, 'iu').test(String(text));
+};
+const dcBroadcastMention = (text) => /(?:^|[\s([{"'“‘])@(?:everyone|here)(?=$|[^\p{L}\p{N}_])/iu.test(String(text || ''));
+
+// Parse a Discord desktop notification ({ title, body, ts }) into author, channel and mention/DM kind.
+const dcParseNote = (n, me) => {
+  const title = String(n.title || 'Discord').trim();
+  const body = String(n.body || '').trim();
+  const ts = Number(n.ts) || 0;
+  let author = title, channel = '', mention = false;
+  const m = /^(.+?)\s*\((.+)\)$/.exec(title);
+  if (m) {
+    author = m[1].trim();
+    const inside = m[2].trim();
+    const parts = inside.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) { channel = parts[0]; mention = true; }
+    else if (inside.startsWith('#')) { channel = inside; mention = true; }
+    else { channel = inside; mention = dcMentions(body, me) || dcBroadcastMention(body); }
+  } else {
+    mention = dcMentions(body, me) || dcBroadcastMention(body);
+  }
+  return { id: `${ts}:${title}`, author, channel, text: body, ts, mention };
+};
+
+// Per-widget clear timestamps kept in localStorage, page-qualified so identical widget IDs on different pages never collide.
+const dcStoreKey = (prefix, page, w) => (!PREVIEW && w?.id
+  ? `${prefix}:${encodeURIComponent(page?.id || '')}:${encodeURIComponent(w.id)}`
+  : null);
+
+// Discord quick view (discord-chat): read-only glanceable feed following the chat chosen in the Discord widget
+// (or the active voice channel), polling with peek=true every 5 s so it does not suppress the Discord widget's dot.
+W['discord-chat'] = {
+  needs: ['tick', 'fast'],
+  create(box, { page, w }) {
+    const storeKey = dcStoreKey('dc-chat-clear', page, w);
+    const savedMap = storeKey ? store.get(storeKey, null) : null;
+    const clearedByChan = savedMap && typeof savedMap === 'object' ? { ...savedMap } : {};
+    let data = null, chat = null, lastKey = '';
+    let chatAsked = 0, chatWaiting = 0, seenChanId = null, seenTs = 0, destroyed = false;
+    const clearedIds = new Set();
+    let timeEls = [];
+    const load = async () => { try { data = await api('/discord'); } catch (_) {} };
+    const loadChat = async () => {
+      const n = ++chatAsked;
+      chatWaiting++;
+      try {
+        const c = await api('/discord/chat?peek=true', undefined, 8000);
+        if (n === chatAsked) chat = c;
+      } catch (_) {} finally { chatWaiting--; }
+    };
+    const openInDiscord = async () => {
+      haptic();
+      try { await api('/discord/chat/open', 'POST', 5000); } catch (_) { toast(t('w.discord.failed'), 'err'); }
+    };
+    const visible = () => dcVisible(box, page);
+    const maxMsgs = () => {
+      const ht = box.clientHeight || 180;
+      if (ht >= 320) return 5;
+      if (ht >= 240) return 4;
+      if (ht >= 170) return 3;
+      if (ht >= 120) return 2;
+      return 1;
+    };
+    const saveCleared = (chanId, ts) => {
+      clearedByChan[chanId] = ts;
+      const entries = Object.entries(clearedByChan).sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0)).slice(0, 25);
+      for (const k of Object.keys(clearedByChan)) delete clearedByChan[k];
+      for (const [k, v] of entries) clearedByChan[k] = v;
+      if (storeKey) store.set(storeKey, clearedByChan);
+    };
+    const render = (force = false) => {
+      if (destroyed) return;
+      const s = data?.snapshot;
+      const curChanId = chat?.channel?.id || null;
+      const clearedAt = (curChanId && Number(clearedByChan[curChanId])) || 0;
+      const key = JSON.stringify([data?.enabled, s?.connected, s?.error, s?.user, data?.chat, data?.chatControl, chat, clearedAt, clearedIds.size, seenChanId, seenTs, maxMsgs()]);
+      if (!force && key === lastKey) {
+        // Refresh relative ages as time advances without rebuilding the DOM.
+        for (const [el, ts] of timeEls) el.textContent = ts ? ago(ts) : '';
+        return;
+      }
+      lastKey = key;
+      timeEls = [];
+      box.classList.remove('dcq-unread', 'dcq-mention');
+      if (!data) { box.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
+      if (!data.enabled) { box.replaceChildren(h('div', 'empty', t('w.discord.turnOn'))); return; }
+      if (!s?.connected) { box.replaceChildren(h('div', 'empty', s?.error || t('panel.connecting'))); return; }
+      if (!data.chat || (chat && !chat.enabled)) { box.replaceChildren(h('div', 'empty', t('w.discord.chatOff'))); return; }
+      if (!chat) { box.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
+      if (!chat.ready) { box.replaceChildren(h('div', 'empty', chat.error || t('w.discord.chatApprove'))); return; }
+
+      const me = String(s.user || '').trim();
+      const rawMsgs = Array.isArray(chat.messages) ? chat.messages : [];
+      if (curChanId && curChanId !== seenChanId) {
+        seenChanId = curChanId;
+        clearedIds.clear();
+        seenTs = rawMsgs.reduce((mx, m) => Math.max(mx, Number(m.ts) || 0), 0);
+      }
+      const isSelf = (m) => m.self === true;
+      const isRead = (m) => {
+        const ts = Number(m.ts) || 0;
+        return ts > 0 ? (clearedAt > 0 && ts <= clearedAt) : clearedIds.has(m.id);
+      };
+      const isMention = (m) => m.mention === true || (!isSelf(m) && !!me && dcMentions(m.text, me));
+
+      const ordered = rawMsgs.slice().reverse();
+      const visibleMsgs = ordered.slice(0, maxMsgs());
+      const unreadCutoff = Math.max(clearedAt, seenTs);
+      const unreadMsgs = ordered.filter((m) => (Number(m.ts) || 0) > unreadCutoff && !isSelf(m));
+      const hasMention = unreadMsgs.some(isMention);
+      const hasUnread = unreadMsgs.length > 0;
+      const canMarkRead = ordered.some((m) => !isRead(m));
+      if (hasUnread) box.classList.add(hasMention ? 'dcq-mention' : 'dcq-unread');
+
+      const chLabel = chat.channel
+        ? (chat.channel.name || '') + (chat.channel.guild ? ' · ' + chat.channel.guild : '')
+        : t('w.discord.notInChannel');
+      const titleEl = h('div', 'dcq-title',
+        h('span', 'dcq-mark', icon(chat.channel?.voice ? 'volume-2' : 'message-square')),
+        h('span', 'dcq-chan', chLabel));
+
+      const actions = [];
+      if (canMarkRead && curChanId) {
+        const clr = labelled(h('button', 'dcq-act dcq-clear', icon('check')), t('w.discord.markRead'));
+        clr.addEventListener('click', () => {
+          haptic();
+          // Use Discord's own message timestamps rather than the phone clock so clock skew cannot hide newer messages.
+          const newestTs = rawMsgs.reduce((mx, m) => Math.max(mx, Number(m.ts) || 0), 0);
+          if (newestTs > 0) {
+            saveCleared(curChanId, Math.max(clearedAt, newestTs));
+            seenTs = Math.max(seenTs, newestTs);
+          }
+          for (const m of rawMsgs) if (!(Number(m.ts) > 0) && m.id) clearedIds.add(m.id);
+          render(true);
+        });
+        actions.push(clr);
+      }
+      if (data.chatControl && chat.channel) {
+        const open = labelled(h('button', 'dcq-act dcq-open', icon('external-link')), t('w.discord.openInDiscord'));
+        open.addEventListener('click', openInDiscord);
+        actions.push(open);
+      }
+      const head = h('div', 'dcq-head', titleEl,
+        hasUnread ? h('span', 'dcq-pill', t('w.discord.unread', { n: unreadMsgs.length })) : null,
+        actions.length ? h('div', 'dcq-acts', ...actions) : null);
+
+      if (!chat.channel) {
+        box.replaceChildren(h('div', 'dcq', head, h('div', 'empty', t('w.discord.notInChannel'))));
+        return;
+      }
+
+      const list = h('div', 'dcq-list');
+      if (!visibleMsgs.length) {
+        list.append(h('div', 'empty', t('w.discord.noMessages')));
+      } else {
+        visibleMsgs.forEach((m, i) => {
+          const read = isRead(m);
+          const mention = isMention(m);
+          const author = h('span', 'dcq-author', m.author + (m.bot ? ' 🤖' : ''));
+          if (m.color) author.style.color = m.color;
+          const extra = [m.attachments ? '📎 ' + m.attachments : '', !m.text && m.embed ? '🔗 ' + m.embed : ''].filter(Boolean).join(' · ');
+          const bodyText = m.text || extra;
+          const tm = h('span', 'dcq-time', m.ts ? ago(m.ts) : '');
+          timeEls.push([tm, m.ts]);
+          const row = h('div', 'dcq-msg' + (i === 0 ? ' latest' : '') + (mention ? ' mention' : '') + (read ? ' read' : ''),
+            dcIco(m.avatar && m.authorId && dcImg('user', m.authorId, m.avatar), m.author, 'dcq-av'),
+            h('div', 'dcq-body',
+              h('div', 'dcq-meta', author, tm),
+              bodyText ? h('div', 'dcq-text', bodyText) : null));
+          list.append(row);
+        });
+      }
+      box.replaceChildren(h('div', 'dcq', head, list));
+    };
+
+    let next = 0, chatNext = 0, asking = false, shown = false;
+    const poll = () => {
+      const now = visible();
+      if (now && !shown) { next = 0; chatNext = 0; }
+      shown = now;
+      if (!now) return;
+      if (!asking && Date.now() >= next) {
+        asking = true;
+        load().then(() => { asking = false; next = Date.now() + 5000; render(); });
+      }
+      if (data?.chat && !chatWaiting && Date.now() >= chatNext) {
+        chatNext = Date.now() + 5000;
+        loadChat().then(() => render());
+      }
+    };
+    return {
+      update: (kind) => { if (destroyed) return; poll(); if (kind !== 'fast') render(); },
+      destroy: () => { destroyed = true; },
+    };
+  },
+};
+
+// Discord ping ticker (discord-pings): a compact cycling strip for recent Discord DMs and @mentions from
+// snapshot.notifications, with next and clear controls, persisted clear cutoff, optional message text (off by default),
+// and optional autoHide reflow with a grace period.
+const PING_MAX_AGE = 4 * 3600_000;
+W['discord-pings'] = {
+  needs: ['tick', 'fast'],
+  create(box, { o, page, reflow, w }) {
+    const storeKey = dcStoreKey('dc-pings-clear', page, w);
+    const saved = storeKey ? store.get(storeKey, null) : null;
+    let data = null, lastKey = '', idx = 0, clearedAt = Number(saved?.ts) || 0, lastCycle = Date.now(), destroyed = false;
+    const clearedIds = new Set(Array.isArray(saved?.ids) ? saved.ids : []);
+    const showText = o.text === true;
+    const load = async () => { try { data = await api('/discord'); } catch (_) {} };
+    const hide = (v) => { if (!destroyed && box.hidden !== v) { box.hidden = v; reflow?.(); } };
+    const canHide = o.autoHide === true && !!reflow && !PREVIEW;
+    const GRACE = 3000;
+    let shownAny = false, awaySince = 0;
+    if (canHide) { box.hidden = true; queueMicrotask(() => { if (!destroyed) reflow(); }); }
+
+    const activeItems = () => {
+      const raw = data?.snapshot?.notifications;
+      if (!Array.isArray(raw)) return [];
+      const now = agentClock();
+      const me = data?.snapshot?.user || '';
+      return raw.map((n) => dcParseNote(n, me)).filter((n) => {
+        if (n.ts > 0) return n.ts > clearedAt && (now - n.ts <= PING_MAX_AGE);
+        return !clearedIds.has(n.id);
+      });
+    };
+
+    const renderQuiet = (force) => {
+      const key = 'quiet';
+      if (!force && key === lastKey) return;
+      lastKey = key;
+      hide(false);
+      box.classList.remove('dcp-dm', 'dcp-mention');
+      box.replaceChildren(h('div', 'dcp',
+        h('span', 'dcp-badge', h('span', 'dcp-dot'), h('span', null, en('Discord'))),
+        h('div', 'dcp-track', h('span', 'dcp-quiet', t('w.discord.allClear')))));
+    };
+
+    const render = (force = false) => {
+      if (destroyed) return;
+      const s = data?.snapshot;
+      if (!data || !data.enabled || !s?.connected) {
+        if (canHide) {
+          if (!data) return; // still hidden until the agent answers
+          if (!shownAny) { lastKey = ''; hide(true); return; }
+          awaySince = awaySince || Date.now(); // not ||= : Chromium 80 compatibility
+          if (Date.now() - awaySince < GRACE) return; // keep what is drawn during a short reconnect blip
+          shownAny = false; awaySince = 0; lastKey = ''; hide(true); return;
+        }
+        const msg = !data ? t('w.loading') : !data.enabled ? t('w.discord.turnOn') : (s?.error || t('panel.connecting'));
+        const key = 'empty:' + msg;
+        if (!force && key === lastKey) return;
+        lastKey = key;
+        hide(false);
+        box.classList.remove('dcp-dm', 'dcp-mention');
+        box.replaceChildren(h('div', 'empty', msg));
+        return;
+      }
+
+      const items = activeItems();
+      if (!items.length) {
+        if (canHide) {
+          if (!shownAny) { lastKey = ''; hide(true); return; }
+          awaySince = awaySince || Date.now();
+          if (Date.now() - awaySince < GRACE) { renderQuiet(force); return; }
+          shownAny = false; awaySince = 0; lastKey = ''; hide(true); return;
+        }
+        renderQuiet(force);
+        return;
+      }
+
+      shownAny = true; awaySince = 0;
+      hide(false);
+      idx = ((idx % items.length) + items.length) % items.length;
+      const cur = items[idx];
+      const msgText = showText ? cur.text : '';
+      const key = JSON.stringify([cur.id, idx, items.length, msgText]);
+      if (!force && key === lastKey) return;
+      lastKey = key;
+
+      box.classList.toggle('dcp-mention', cur.mention);
+      box.classList.toggle('dcp-dm', !cur.mention);
+
+      const badgeLabel = cur.mention ? '@' + items.length : t('w.discord.dmCount', { n: items.length });
+      const track = h('div', 'dcp-track' + (msgText ? ' dcp-has-text' : ''),
+        h('span', 'dcp-who', cur.author),
+        cur.channel ? h('span', 'dcp-where', cur.channel) : null,
+        msgText ? h('span', 'dcp-msg', msgText) : null);
+
+      const ctrls = [];
+      if (items.length > 1) {
+        ctrls.push(h('span', 'dcp-idx', `${idx + 1}/${items.length}`));
+        const nextBtn = labelled(h('button', 'dcp-btn', icon('chevron-right')), t('w.discord.nextPing'));
+        nextBtn.addEventListener('click', () => { haptic(); idx = (idx + 1) % items.length; lastCycle = Date.now(); render(true); });
+        ctrls.push(nextBtn);
+      }
+      const clearBtn = labelled(h('button', 'dcp-btn dcp-clear', icon('check')), t('w.discord.clear'));
+      clearBtn.addEventListener('click', () => {
+        haptic();
+        // Use the agent's notification receipt timestamps rather than the phone clock so clock skew cannot hide newer pings.
+        const newestTs = items.reduce((mx, x) => Math.max(mx, x.ts), 0);
+        if (newestTs > 0) clearedAt = Math.max(clearedAt, newestTs);
+        for (const x of items) if (!(x.ts > 0)) clearedIds.add(x.id);
+        if (storeKey) store.set(storeKey, { ts: clearedAt, ids: [...clearedIds].slice(-20) });
+        idx = 0;
+        render(true);
+      });
+      ctrls.push(clearBtn);
+
+      box.replaceChildren(h('div', 'dcp',
+        h('span', 'dcp-badge', h('span', 'dcp-dot'), h('span', null, badgeLabel)),
+        track,
+        h('div', 'dcp-ctrls', ...ctrls)));
+    };
+
+    const visible = () => dcVisible(box, page);
+    let next = 0, asking = false, shown = false;
+    const poll = () => {
+      const now = visible();
+      if (now && !shown) next = 0;
+      shown = now;
+      if (asking || !now || Date.now() < next) return;
+      asking = true;
+      load().then(() => { asking = false; next = Date.now() + 2000; render(); });
+    };
+    return {
+      update: (kind) => {
+        if (destroyed) return;
+        poll();
+        if (kind !== 'fast') {
+          const items = activeItems();
+          if (items.length > 1 && Date.now() - lastCycle >= 5000) {
+            idx = (idx + 1) % items.length;
+            lastCycle = Date.now();
+          }
+          render();
+        } else if (awaySince) {
+          render();
+        }
+      },
+      destroy: () => { destroyed = true; },
+    };
   },
 };
 
@@ -859,6 +1410,8 @@ W.discord = {
     const { o, page, w } = ctx;
     let data = null, lastKey = '', busy = null;
     const open = new Set(); // servers whose channels are unfolded
+    const watch = dcWatcher();
+    let watching = []; // the servers unfolded in the last drawing: the agent reads who is in their channels
     // Favourite servers and voice channels, picked on the phone (★): saved in this widget's options on the computer.
     // A widget inside a Smart Stack or a preview has no saved place of its own to write to.
     let editing = false;
@@ -1063,6 +1616,7 @@ W.discord = {
       if (!force && key === lastKey) { ring(); return; }
       lastKey = key;
       rings.clear();
+      watching = [];
       // keep the chat's place: follow new messages only when it was showing the newest ones
       const oldList = box.querySelector('.dc-msgs');
       const stick = !oldList || oldList.scrollHeight - oldList.scrollTop - oldList.clientHeight < 40;
@@ -1170,10 +1724,11 @@ W.discord = {
         kids.push(h('div', 'dc-servers', ...visibleServers.map(([gid, chans]) => {
           const here = chans.some((c) => c.id === s.channelId);
           const isOpen = open.has(gid) || (here && !open.has('!' + gid));
+          if (isOpen) watching.push(gid);
           const g = chans[0];
           const name = g.guild || t('w.discord.otherServer');
           // everyone the agent reported for this server, whichever of its channels this widget shows
-          const inVoice = servers.get(gid).reduce((n, c) => n + (c.people?.length || 0), 0);
+          const inVoice = servers.get(gid).reduce((n, c) => n + (c.people?.length || c.count || 0), 0);
           const head = h('button', 'dc-server' + (isOpen ? ' open' : '') + (here ? ' here' : ''), ico(g.guildIcon && g.guildId && img('guild', g.guildId, g.guildIcon), name),
             h('span', 'dc-stext', h('b', null, name), h('small', null, t(chans.length === 1 ? 'w.discord.channel' : 'w.discord.channels', { n: chans.length }),
               inVoice ? h('span', 'dc-invoice', ' · 🔊 ' + inVoice) : null)));
@@ -1187,10 +1742,12 @@ W.discord = {
             editing && g.guildId ? h('div', 'dc-headrow', head, star('guild', g.guildId, favG.includes(g.guildId))) : head);
           if (isOpen) {
             block.append(h('div', 'dc-chans', ...chans.map((c) => {
-              const b = h('button', 'dc-chan' + (c.id === s.channelId ? ' cur' : '') + (busy === 'join' + c.id ? ' busy' : ''), rich('🔊 ' + c.name));
+              // a channel of a server only open here shows how many are in it; a favourite shows who, below
+              const b = h('button', 'dc-chan' + (c.id === s.channelId ? ' cur' : '') + (busy === 'join' + c.id ? ' busy' : ''), rich('🔊 ' + c.name),
+                c.people?.length ? null : dcCount(c));
               if (!editing && (data.joinControl ?? ctl) && !busy && c.id !== s.channelId) b.addEventListener('click', () => act('join', c.id));
               else if (editing) b.disabled = true;
-              // who is in the channel (the agent reads it for favourites only)
+              // who is in the channel (the agent sends it for favourites only)
               const people = c.people?.length ? h('div', 'dc-people', ...c.people.map((m) =>
                 h('span', 'dc-person' + (m.deafened ? ' deaf' : m.muted ? ' muted' : ''), ico(m.avatar && img('user', m.id, m.avatar), m.name),
                   rich((m.deafened ? '🔕 ' : m.muted ? '🔇 ' : '') + m.name)))) : null;
@@ -1242,7 +1799,7 @@ W.discord = {
       if (to === 'share' && data.share) { shareOpen = true; chatOpen = false; picking = false; pickGuild = null; share = null; loadShare().then(() => render(true)); render(true); }
       if (to === 'chat' && data.chat) { chatOpen = true; shareOpen = false; picking = false; pickGuild = null; chat = null; loadChat().then(() => render(true)); render(true); }
     };
-    return { update: (kind) => { poll(); pollShare(); pollChat(); wanted(); if (kind !== 'fast') render(); } };
+    return { update: (kind) => { poll(); pollShare(); pollChat(); wanted(); if (kind !== 'fast') render(); if (visible()) watch(watching); } };
   },
 };
 
@@ -1709,38 +2266,74 @@ W.apps = {
       busy = null; render(true);
     };
     const rank = (a) => { const i = pinned.indexOf(a.name.toLowerCase()); return i < 0 ? pinned.length : i; };
-    const tile = (a) => {
+    // Tiles keep their elements from one paint to the next (app id -> { el, label, icon, failed, a }): a new <img>
+    // paints empty until it decodes again, so rebuilding the grid on a tap blanked every icon (#2052). The grid is put
+    // together again only when the list or its order changes; a tap or a selection only touches the tile's class and label.
+    const tiles = new Map();
+    let listKey = '';
+    const iconEl = (rec) => {
       const img = h('img', 'ap-ico');
       img.loading = 'lazy';
       img.decoding = 'async';
       img.alt = '';
-      const src = `${API}/apps/icon?id=${encodeURIComponent(a.id)}`;
+      const src = `${API}/apps/icon?id=${encodeURIComponent(rec.a.id)}`;
       img.src = src;
       // The first conversion of an icon can outlast the request on a busy computer; show the initial, try once more later.
+      // The next change of the list also tries again (with a new element), as the rebuilt grid did before.
       img.addEventListener('error', () => {
-        const letter = h('span', 'ap-ico ap-letter', a.name.slice(0, 1).toUpperCase());
+        const letter = h('span', 'ap-ico ap-letter', rec.a.name.slice(0, 1).toUpperCase());
         img.replaceWith(letter);
+        rec.icon = letter;
+        rec.failed = true;
         setTimeout(() => {
-          if (!letter.isConnected) return;
+          if (rec.icon !== letter || !letter.isConnected) return;
           const again = h('img', 'ap-ico');
           again.alt = '';
-          again.addEventListener('load', () => { if (letter.isConnected) letter.replaceWith(again); }, { once: true });
+          again.addEventListener('load', () => {
+            if (rec.icon !== letter) return;
+            letter.replaceWith(again);
+            rec.icon = again;
+            rec.failed = false;
+          }, { once: true });
           again.src = src + '&retry=1';
         }, 15_000);
       }, { once: true });
-      const isArmed = armed === a.id;
-      const t = h('button', 'ap-tile' + (busy === a.id ? ' busy' : '') + (isArmed ? ' armed' : ''), img,
-        h('span', 'ap-name', isArmed ? tp('Tap again to open') : a.name));
-      t.title = a.name;
-      t.addEventListener('click', () => {
-        if (!confirm || armed === a.id) { clearTimeout(armTimer); armed = null; open(a); return; }
-        haptic();
-        armed = a.id;
-        clearTimeout(armTimer);
-        armTimer = setTimeout(disarm, 4000);
-        render(true);
-      });
-      return t;
+      return img;
+    };
+    const tileFor = (a) => {
+      let rec = tiles.get(a.id);
+      if (!rec) {
+        rec = { a, failed: false };
+        rec.icon = iconEl(rec);
+        rec.label = h('span', 'ap-name');
+        rec.el = h('button', 'ap-tile', rec.icon, rec.label);
+        // rec.a, not a: the same tile serves the app after a rename in a later scan
+        rec.el.addEventListener('click', () => {
+          const app = rec.a;
+          if (!confirm || armed === app.id) { clearTimeout(armTimer); armed = null; open(app); return; }
+          haptic();
+          armed = app.id;
+          clearTimeout(armTimer);
+          armTimer = setTimeout(disarm, 4000);
+          render(true);
+        });
+        tiles.set(a.id, rec);
+      } else if (rec.failed) {
+        const img = iconEl(rec);
+        rec.icon.replaceWith(img);
+        rec.icon = img;
+        rec.failed = false;
+      }
+      rec.a = a;
+      rec.el.title = a.name;
+      return rec.el;
+    };
+    const paint = (rec) => {
+      const id = rec.a.id, isArmed = armed === id;
+      rec.el.classList.toggle('busy', busy === id);
+      rec.el.classList.toggle('armed', isArmed);
+      const text = isArmed ? tp('Tap again to open') : rec.a.name;
+      if (rec.label.textContent !== text) rec.label.textContent = text;
     };
     const render = (force = false) => {
       const all = data?.apps || [];
@@ -1750,10 +2343,20 @@ W.apps = {
       if (!force && key === lastKey) return;
       lastKey = key;
       head.querySelector('.ap-count').textContent = all.length ? ` ${q ? items.length + '/' : ''}${all.length}` : '';
-      if (!data) { grid.replaceChildren(h('div', 'empty', tp('Loading…'))); return; }
-      if (!data.supported) { grid.replaceChildren(h('div', 'empty', tp('The apps list is available on macOS and Linux for now'))); return; }
-      if (!items.length) { grid.replaceChildren(h('div', 'empty', q ? tpv('No apps match "{q}"', { q: search.value.trim() }) : tp('No apps found'))); return; }
-      grid.replaceChildren(...items.map(tile));
+      const empty = !data ? tp('Loading…') : !data.supported ? tp('The apps list is available on macOS and Linux for now')
+        : !items.length ? (q ? tpv('No apps match "{q}"', { q: search.value.trim() }) : tp('No apps found')) : '';
+      if (empty) { listKey = ''; grid.replaceChildren(h('div', 'empty', empty)); return; }
+      const nextList = JSON.stringify(items.map((a) => [a.id, a.name]));
+      if (nextList !== listKey) {
+        listKey = nextList;
+        const known = new Set(all.map((a) => a.id));
+        for (const id of tiles.keys()) if (!known.has(id)) tiles.delete(id);
+        // the same nodes, moved: a focused tile that stays in the list keeps the keyboard focus
+        const focused = document.activeElement;
+        grid.replaceChildren(...items.map(tileFor));
+        if (focused && focused !== document.activeElement && grid.contains(focused)) focused.focus({ preventScroll: true });
+      }
+      for (const a of items) paint(tiles.get(a.id));
     };
     const tick = every(60_000, async () => { const ok = await load(); render(); return ok; }, 5000);
     return { update: () => { tick(); render(); } };
@@ -1764,11 +2367,18 @@ W.apps = {
 // list grouped by day, with the event that is happening now highlighted.
 W.agenda = {
   needs: ['calendar', 'tick'],
-  create(box, { o }) {
+  create(box, ctx) {
+    const { o } = ctx;
+    const hideWhenEmpty = emptyHider(ctx);
     const days = Math.max(1, Math.min(14, +o.days || 7));
+    const showCountdown = o.showCountdown !== false;
+    const showEndTime = o.showEndTime !== false;
     const only = String(o.calendars || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     let lastKey = '';
     const hm = (ms) => fmtHM(new Date(ms));
+    const currentEventSubtitle = (event) => showEndTime
+      ? tpv('Now · until {time}', { time: hm(event.end) })
+      : `${tp('Now')} · ${hm(event.start)}`;
     const dayKey = (ms) => new Date(ms).toDateString();
     const dayName = (ms) => {
       const d = new Date(ms), now = new Date();
@@ -1788,6 +2398,7 @@ W.agenda = {
       const wholeDays = Math.floor(days);
       const until = new Date(today.getFullYear(), today.getMonth(), today.getDate() + wholeDays).getTime() + (days - wholeDays) * 864e5;
       const list = (cal?.events || []).filter((e) => e.end > now && e.start < until && (!only.length || only.includes(e.calendar.toLowerCase())));
+      hideWhenEmpty(!!cal?.updated && !list.length);
       const small = box.clientHeight < 110;
       const key = JSON.stringify([list.map((e) => e.start + e.title), Math.floor(now / 30000), small, box.clientHeight]);
       if (key === lastKey) return;
@@ -1803,7 +2414,7 @@ W.agenda = {
         if (!e) { box.replaceChildren(h('div', 'ag-big-t', tp('No events')), h('div', 'ag-big-s', tpv('next {n} days', { n: days }))); return; }
         box.style.setProperty('--c', e.color);
         box.replaceChildren(
-          h('div', 'ag-big-s', e === cur ? tpv('Now · until {time}', { time: hm(e.end) }) : e.allDay ? dayName(e.start) + tp(' · all day') : `${dayName(e.start) === t('time.today') ? inMin(e.start) || t('time.today') : dayName(e.start)} · ${hm(e.start)}`),
+          h('div', 'ag-big-s', e === cur ? currentEventSubtitle(e) : e.allDay ? dayName(e.start) + tp(' · all day') : `${showCountdown && dayName(e.start) === t('time.today') ? inMin(e.start) || t('time.today') : dayName(e.start)} · ${hm(e.start)}`),
           h('div', 'ag-big-t', e.title));
         return;
       }
@@ -1819,7 +2430,8 @@ W.agenda = {
           h('span', 'ag-dot'),
           h('span', 'ag-time', e.allDay ? tp('all day') : hm(e.start)),
           h('span', 'ag-title', e.title, o.location !== false && e.location ? h('small', null, ' · ' + e.location) : null),
-          h('span', 'ag-when', isNow ? `until ${hm(e.end)}` : e === next ? inMin(e.start) : ''));
+          h('span', 'ag-when', isNow && showEndTime ? tpv('until {time}', { time: hm(e.end) })
+            : showCountdown && e === next ? inMin(e.start) : ''));
         row.style.setProperty('--c', e.color);
         if (isNow) row.style.setProperty('--p', Math.min(1, (now - e.start) / Math.max(1, e.end - e.start)));
         rows.push(row);
@@ -1878,7 +2490,7 @@ W.battery = {
         const b = JSON.parse(bridge.battery());
         box.style.setProperty('--q', b.plugged ? '#22c55e' : b.level <= 20 ? '#ef4444' : b.level <= 40 ? '#f59e0b' : '#84cc16');
         dial.set(b.level, b.level, '%');
-        sub.replaceChildren(rich((b.plugged ? '⚡ ' + tp('Charging') : tp('On battery')) + (b.temp ? ` · ${b.temp.toFixed(0)}°C` : '')));
+        sub.replaceChildren(rich((b.plugged ? '⚡ ' + tp('Charging') : tp('On battery')) + (b.temp ? ' · ' + degText(b.temp) : '')));
       } catch (_) {}
     });
     return { update: load };
@@ -1961,27 +2573,236 @@ W.topprocs = {
   },
 };
 
+const parseQuotaLimit = (v) => (v === '' || v == null ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+
+// `base` is the ring's own tone (--q outer, --q2 inner); warning/critical override it on either ring.
+const quotaLimitColor = (l, base = 'var(--q)') => (l.percent >= 95 || l.severity === 'critical'
+  ? 'var(--err)'
+  : l.percent >= 80 || l.severity === 'warning'
+    ? 'var(--warn)'
+    : base);
+
+// Inner-ring tone of the outer ring's colour: lightness 60 % when that is clearly different from the colour's own,
+// else 17 points darker on dark themes (22 lighter on white). A grey (Codex and Grok on White) has no hue to keep, so
+// only its lightness moves; without that both rings, numbers and dots would be drawn in the same colour.
+// Computed here so no CSS relative colour or color-mix is needed (Android WebView 87).
+function innerTone(colour, white) {
+  // `var(--muted)` and other theme colours are read from the theme; an rgb() value is taken as it is
+  const ref = /^var\((--[\w-]+)\)$/.exec(colour);
+  const v = ref ? cssVar(ref[1]) : colour;
+  const m = /^#([0-9a-f]{6})$/i.exec(v) || /^#([0-9a-f]{3})$/i.exec(v);
+  const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(v);
+  // a colour that can't be read still needs a tone of its own: the theme's info colour stands in as its second one
+  if (!m && !rgb) return 'var(--info)';
+  const hex = m && (m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]);
+  const [r, g, b] = hex ? [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) : rgb.slice(1, 4).map((x) => Math.min(255, +x) / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, l = (mx + mn) / 2;
+  const s = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  const hue = d ? (mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 : 0;
+  const tl = Math.abs(l - .6) >= .2 ? .6 : white ? Math.min(l + .22, .7) : l - .17;
+  const k = (n) => (n + hue / 30) % 12;
+  const a = s * Math.min(tl, 1 - tl);
+  const ch = (n) => Math.round(255 * (tl - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))).toString(16).padStart(2, '0');
+  return `#${ch(0)}${ch(8)}${ch(4)}`;
+}
+
+// Concentric outer/inner rings with individual pace markers; SVG is rotated -90deg by CSS so 0 is 12 o'clock.
+function dualRingSvg(pct1, el1, col1, pct2, el2, col2) {
+  const layer = (r, pct, el, cls, style, t1, t2) => {
+    const c = 2 * Math.PI * r;
+    const off = c * (1 - Math.max(0, Math.min(100, pct)) / 100);
+    let tick = '';
+    if (el != null) {
+      const a = el * 2 * Math.PI;
+      const pt = (rad) => [50 + Math.cos(a) * rad, 50 + Math.sin(a) * rad].map((v) => v.toFixed(1));
+      const [x1, y1] = pt(t1), [x2, y2] = pt(t2);
+      const pts = `x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"`;
+      tick = `<line class="pace-outline" ${pts}/><line class="pace" ${pts}/>`;
+    }
+    return `<circle class="bg ${cls}" cx="50" cy="50" r="${r}"/>` +
+      `<circle class="fg ${cls}" cx="50" cy="50" r="${r}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" style="${style}"/>${tick}`;
+  };
+  // Each pace marker stays on its own ring's track (stroke 7: outer 39.5-46.5, inner 27.5-34.5).
+  return `<svg viewBox="0 0 100 100">${layer(43, pct1, el1, 'qr-out', `stroke:${col1}`, 39.5, 47)}${layer(31, pct2, el2, 'qr-in', `stroke:${col2}`, 27.5, 35)}</svg>`;
+}
+
 W.quotaring = {
   needs: ['quotas', 'tick'],
-  create(box, { o }) {
-    const prov = o.provider || 'claude', idx = Number(o.limit) || 0;
+  create(box, { o, at }) {
+    const prov = o.provider || 'claude';
+    const layoutOpt = ['single', 'dual', 'bars', 'auto'].includes(o.layout) ? o.layout : 'single';
+    const idx1 = parseQuotaLimit(o.limit) ?? 0;
+    // a layout uses only its own limits; the others stay saved for switching back
+    const indices = layoutOpt === 'single'
+      ? [idx1]
+      : [idx1, parseQuotaLimit(o.limit2), layoutOpt === 'dual' ? null : parseQuotaLimit(o.limit3)].filter((v) => v != null);
     const st = Q_STYLE[String(prov).split('@')[0]] || { color: '#94a3b8', logo: '●' };
-    box.style.setProperty('--q', st.color);
-    const dial = dialEl(), label = h('div', 'g-label'), sub = h('div', 'g-sub');
-    box.append(dial, label, sub);
-    let last = 0;
+    const paint = () => {
+      const white = document.body.dataset.theme === 'white';
+      const base = white ? st.light || 'var(--muted)' : st.color;
+      box.style.setProperty('--q', base);
+      box.style.setProperty('--q2', innerTone(base, white));
+    };
+    paint();
+
+    let last = 0, lastAuto = '', resolvedCount = indices.length;
+    // Wide widgets suit stacked horizontal bars; compact/square widgets fit rings.
+    const resolveMode = (count) => {
+      if (layoutOpt !== 'auto') return layoutOpt;
+      const w = box.clientWidth || at?.w || 1;
+      const hh = box.clientHeight || at?.h || 1;
+      if (w >= hh * 1.45) return 'bars';
+      return count >= 2 ? 'dual' : 'single';
+    };
+    const showRemaining = o.showRemaining === true;
+    const displayPct = (l) => showRemaining ? Math.max(0, Math.min(100, 100 - l.percent)) : l.percent;
+    const displayElapsed = (pace) => pace?.elapsed != null ? (showRemaining ? 1 - pace.elapsed : pace.elapsed) : undefined;
+    const resetTextOf = (p, l) => fmtReset(l.resetsAt, p.id === 'copilot' && p.source === 'local') || quotaText(l.resetDescription) || '';
+    const emptyMsg = (p) => tp(prov === 'copilot' && p?.error ? p.error : D.quotas ? 'No data' : 'Waiting…');
+
+    const renderSingle = (p, l) => {
+      box.classList.remove('qr-bars-mode', 'qr-dual-mode');
+      const dial = dialEl(), label = h('div', 'g-label'), sub = h('div', 'g-sub');
+      if (!l) {
+        dial.set(0, '—');
+        label.textContent = `${st.logo} ${p?.name || prov}`;
+        sub.textContent = emptyMsg(p);
+      } else {
+        const pace = paceInfo(l);
+        const shown = displayPct(l);
+        dial.style.setProperty('--qc', quotaLimitColor(l));
+        dial.set(shown, Math.round(shown), '%', displayElapsed(pace));
+        label.textContent = `${st.logo} ${p.name} · ${quotaText(l.label)}`;
+        sub.textContent = resetTextOf(p, l);
+        if (pace?.cls === 'over') sub.className = 'g-sub hot';
+      }
+      box.replaceChildren(dial, label, sub);
+    };
+
+    const renderDual = (p, l1, l2) => {
+      // Fall back to a single clean ring when only one limit is available.
+      if (!l1 || !l2) { renderSingle(p, l1); return; }
+      box.classList.remove('qr-bars-mode');
+      box.classList.add('qr-dual-mode');
+      const p1 = paceInfo(l1), p2 = paceInfo(l2);
+      const dial = h('div', 'g-dial qr-dual-dial');
+      const c1 = quotaLimitColor(l1), c2 = quotaLimitColor(l2, 'var(--q2)'); // one source for ring, number and dot
+      dial.innerHTML = dualRingSvg(displayPct(l1), displayElapsed(p1), c1, displayPct(l2), displayElapsed(p2), c2); // numbers only
+      const num = (cls, l, c) => {
+        const n = h('span', cls, String(Math.round(displayPct(l))), h('small', null, '%'));
+        n.style.color = c;
+        return n;
+      };
+      dial.appendChild(h('div', 'g-val qr-dual-val', num('qr-v1', l1, c1), num('qr-v2', l2, c2)));
+      const label = h('div', 'g-label', `${st.logo} ${p.name}`);
+      const subs = h('div', 'qr-dual-subs');
+      for (const [l, pace, c] of [[l1, p1, c1], [l2, p2, c2]]) {
+        const rst = resetTextOf(p, l);
+        const row = h('div', 'g-sub qr-dual-sub' + (pace?.cls === 'over' ? ' hot' : '') + (rst ? ' has-rst' : ''));
+        const dot = h('i', 'qr-dot');
+        dot.style.background = c;
+        row.appendChild(dot);
+        row.appendChild(h('span', 'qr-lbl', quotaText(l.label)));
+        if (rst) row.append(h('span', 'qr-sep', ' · '), h('span', 'qr-rst', rst));
+        subs.appendChild(row);
+      }
+      box.replaceChildren(dial, label, subs);
+      fitDualNames();
+    };
+
+    // A limit name cut short gives way to the reset time; the dot already ties the line to its ring. Measured again
+    // on resize too, so a widget made wider gets its names back and one made narrower drops them.
+    const fitDualNames = () => {
+      for (const row of box.querySelectorAll('.qr-dual-sub.has-rst')) {
+        row.classList.remove('no-lbl');
+        const name = row.querySelector('.qr-lbl');
+        if (name.scrollWidth > name.clientWidth + 1) row.classList.add('no-lbl');
+      }
+    };
+
+    const renderBars = (p, items) => {
+      box.classList.remove('qr-dual-mode');
+      box.classList.add('qr-bars-mode');
+      const head = h('div', 'qr-head', h('span', 'qr-logo', st.logo), h('span', 'qr-name', p?.name || prov));
+      if (!items.length) {
+        box.replaceChildren(head, h('div', 'qr-empty', emptyMsg(p)));
+        return;
+      }
+      // Each new bar starts at the width its old one had and then moves to the new figure, so the width transition
+      // plays instead of the bar jumping (the rows are built anew, but only when a figure changed).
+      const was = [...box.querySelectorAll('.qr-bar-fill')].map((el) => el.style.width);
+      const list = h('div', 'qr-bars'), fills = [];
+      list.dataset.n = String(items.length);
+      for (const l of items) {
+        const pace = paceInfo(l);
+        const rst = resetTextOf(p, l);
+        const fill = h('i', 'qr-bar-fill');
+        const shown = displayPct(l);
+        const width = `${Math.max(0, Math.min(100, shown))}%`;
+        fill.style.width = was[fills.length] || width;
+        fills.push([fill, width]);
+        fill.style.background = quotaLimitColor(l);
+        const track = h('div', 'qr-bar-track', fill);
+        const pacePos = displayElapsed(pace);
+        if (pacePos != null) {
+          const tick = h('i', 'qr-bar-pace');
+          tick.style.left = `${(pacePos * 100).toFixed(1)}%`;
+          track.appendChild(tick);
+        }
+        list.appendChild(h('div', 'qr-bar-row',
+          h('span', 'qr-bar-lbl', quotaText(l.label)),
+          rst ? h('span', 'qr-bar-reset' + (pace?.cls === 'over' ? ' hot' : ''), rst) : null,
+          h('span', 'qr-bar-pct', `${Math.round(shown)}%`),
+          track));
+      }
+      box.replaceChildren(head, list);
+      if (fills.some(([fill, width]) => fill.style.width !== width)) {
+        void list.offsetWidth; // lay out the start widths first, or the browser skips straight to the end
+        for (const [fill, width] of fills) fill.style.width = width;
+      }
+    };
+
+    // The figures last drawn. A push or 30 s tick that brings the same ones leaves the widget as it is (as the quota
+    // list does since #1976): nothing flashes, Dual does not measure its lines again, and the bars can animate.
+    let drawn = '';
+    const signature = (p, mode, limits) => JSON.stringify([mode, showRemaining, p?.name || prov, limits.length ? '' : emptyMsg(p),
+      limits.map((l) => {
+        const pace = paceInfo(l);
+        // the pace marker is drawn to a tenth of a per cent, so a smaller step changes nothing on screen
+        return [l.percent, quotaText(l.label), pace?.cls, pace ? Math.round(pace.elapsed * 1000) : null, resetTextOf(p, l), quotaLimitColor(l)];
+      })]);
+
     const render = () => {
       const p = quotaProviders().find((x) => x.id === prov);
-      const l = p?.limits?.[idx];
-      if (!l) { dial.set(0, '—'); label.textContent = `${st.logo} ${p?.name || prov}`; sub.textContent = D.quotas ? tp('No data') : tp('Waiting…'); return; }
-      const pace = paceInfo(l);
-      dial.style.setProperty('--qc', l.percent >= 95 ? '#ef4444' : l.percent >= 80 ? '#f59e0b' : 'var(--q)');
-      dial.set(l.percent, Math.round(l.percent), '%', pace?.elapsed);
-      label.textContent = `${st.logo} ${p.name} · ${quotaText(l.label)}`;
-      sub.textContent = fmtReset(l.resetsAt); // clock time in the phone's zone and language, then the time left
-      sub.className = 'g-sub ' + (pace?.cls === 'over' ? 'hot' : '');
+      const limits = indices.map((i) => p?.limits?.[i]).filter(Boolean).slice(0, 3);
+      resolvedCount = limits.length || indices.length;
+      const mode = resolveMode(limits.length);
+      lastAuto = mode;
+      const sig = signature(p, mode, limits);
+      if (sig === drawn) return;
+      drawn = sig;
+      box.dataset.layout = mode;
+      if (mode === 'bars') renderBars(p, limits);
+      else if (mode === 'dual') renderDual(p, limits[0], limits[1]);
+      else renderSingle(p, limits[0]);
     };
-    return { update(kind) { if (kind === 'tick' && Date.now() - last < 30_000) return; last = Date.now(); render(); } };
+
+    // On resize Auto draws again only when its layout flips (the mode is part of the signature), so the observer
+    // can't feed itself; Dual only measures its names again.
+    const watch = (layoutOpt === 'auto' || layoutOpt === 'dual') && typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          if (!box.isConnected) return;
+          if (layoutOpt === 'auto' && resolveMode(resolvedCount) !== lastAuto) render();
+          else if (box.classList.contains('qr-dual-mode')) fitDualNames();
+        })
+      : null;
+    if (watch) watch.observe(box);
+
+    return {
+      theme: paint,
+      update(kind) { if (kind === 'tick' && Date.now() - last < 30_000) return; last = Date.now(); render(); },
+      destroy() { watch?.disconnect(); },
+    };
   },
 };
 
@@ -2032,7 +2853,7 @@ W.volume = {
 
 // The agent's automation rules: which hold right now, and a button to pause them all for an hour.
 const RULE_WHEN = { 'session-waiting': '✳️', 'session-busy': '⚙️', 'media-playing': '🎵', 'process-running': '🪟', 'mic-in-use': '🎙️', 'camera-in-use': '📷',
-  'obs-live': '🔴', 'calendar-event': '📆', 'calendar-soon': '⏰', 'cpu-above': '🔥', 'cpu-temp-above': '🌡️', 'phone-battery-temp-above': '🌡️', idle: '🌙', time: '🕙', push: '📡', 'quota-above': '🎯', 'review-requested': '👀',
+  'obs-live': '🔴', 'calendar-event': '📆', 'calendar-soon': '⏰', 'cpu-above': '🔥', 'cpu-temp-above': '🌡️', 'phone-battery-temp-above': '🌡️', 'phone-battery-below': '🪫', 'phone-battery-above': '🔋', idle: '🌙', time: '🕙', push: '📡', 'quota-above': '🎯', 'quota-below': '🪫', 'quota-error': '⚠️', 'quota-stale': '⏳', 'review-requested': '👀',
   'ci-failed': '❌', 'battery-low': '🔋', 'ping-high': '📶', always: '📅' };
 W.rules = {
   needs: ['state'],
@@ -2088,7 +2909,7 @@ W.chargecare = {
       q('.cc-state').replaceChildren(emo(b.plugged ? '⚡' : '🔋'));
       const col = b.level <= 20 ? '#ef4444' : ch.enabled && b.level > max ? '#f59e0b' : b.plugged ? '#22c55e' : 'rgb(var(--ambient))';
       box.style.setProperty('--cc', col);
-      q('.cc-text').textContent = !ch.enabled ? tp('Battery care is off') + (b.temp ? ` · ${b.temp.toFixed(0)} °C` : '')
+      q('.cc-text').textContent = !ch.enabled ? tp('Battery care is off') + (b.temp ? ' · ' + degText(b.temp, true) : '')
         : b.plugged ? tpv('Charges up to {n}%', { n: max }) + (b.level >= max ? tp(' · power off soon') : '') : tpv('Charges again at {n}%', { n: min });
     });
     return { update: load };
@@ -2098,7 +2919,9 @@ W.chargecare = {
 // The next calendar event, big, with a countdown (or how much of the current one is left).
 W.nextup = {
   needs: ['calendar', 'tick'],
-  create(box, { o }) {
+  create(box, ctx) {
+    const { o } = ctx;
+    const hideWhenEmpty = emptyHider(ctx);
     const only = String(o.calendars || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     const when = h('div', 'nu-when'), title = h('div', 'nu-title'), meta = h('div', 'nu-meta'), bar = h('i'), track = h('div', 'track nu-track', bar);
     box.append(h('div', 'w-title', o.title || en('Next up')), when, title, meta, track);
@@ -2110,6 +2933,7 @@ W.nextup = {
         const evs = (cal?.events || []).filter((e) => !e.allDay && e.end > now && (!only.length || only.includes(e.calendar.toLowerCase()))).sort((a, b) => a.start - b.start);
         const cur = evs.find((e) => e.start <= now), next = evs.find((e) => e.start > now);
         const ev = cur || next;
+        hideWhenEmpty(!ev && !!(cal?.updated || evs.length));
         const k = JSON.stringify([ev?.start, ev?.title, Math.floor(now / 15000), !!cal]);
         if (k === key) return;
         key = k;
@@ -2125,7 +2949,8 @@ W.nextup = {
         const sameDay = new Date(ev.start).toDateString() === new Date().toDateString();
         when.textContent = cur ? t('w.nowLeft', { dur }) : sameDay || left < 12 * 60 ? t('time.inDur', { dur }) : new Date(ev.start).toLocaleDateString(LOCALE, { weekday: 'long' });
         title.textContent = ev.title;
-        meta.textContent = [`${hm(ev.start)}–${hm(ev.end)}`, ev.location, cur && next ? `then ${next.title} at ${hm(next.start)}` : ''].filter(Boolean).join(' · ');
+        meta.textContent = [`${hm(ev.start)}–${hm(ev.end)}`, ev.location,
+          cur && next ? tpv('then {title} at {time}', { title: next.title, time: hm(next.start) }) : ''].filter(Boolean).join(' · ');
         if (cur) bar.style.width = Math.min(100, ((now - ev.start) / (ev.end - ev.start)) * 100) + '%';
         box.style.setProperty('--nu', ev.color || 'rgb(var(--ambient))');
       },
@@ -2154,6 +2979,7 @@ W.gpu = {
     };
     const heat = (t, max) => (t >= max - 5 ? '#ef4444' : t >= max - 15 ? '#f59e0b' : '#f97316');
     return {
+      theme() { box.style.setProperty('--c', cssVar('--gpu')); },
       update() {
         const g = gpusOf(D.state)[idx];
         if (!g) {
@@ -2168,14 +2994,22 @@ W.gpu = {
         name.textContent = shortGpu(g.name);
         name.title = g.name;
 
-        const temps = [g.temp != null ? `${Math.round(g.temp)}°C` : null, g.hotSpot != null ? tpv('hot spot {n}°', { n: Math.round(g.hotSpot) }) : null,
-          g.memTemp != null ? tpv('memory {n}°', { n: Math.round(g.memTemp) }) : null].filter(Boolean).join(' · ');
-        big.replaceChildren(h('b', null, g.util != null ? String(Math.round(g.util)) : '—'), h('small', null, tp('% load')), h('span', 'gd-temp', temps));
+        const mem = gpuMem(g);
+        const shared = !g.integrated && g.sharedTotal && g.sharedUsed != null;
+        const temps = [g.temp != null ? degText(g.temp) : null, g.hotSpot != null ? tpv('hot spot {n}°', { n: pcDeg(g.hotSpot) }) : null,
+          g.memTemp != null ? tpv('memory {n}°', { n: pcDeg(g.memTemp) }) : null].filter(Boolean);
+        // A short card only shows the first meter. Keep watts next to the temperature when memory takes that slot.
+        const watts = (mem || shared) && g.power != null ? `${Math.round(g.power)} ${tp('W')}` : null;
+        const summary = [temps[0], watts].filter(Boolean);
+        const readings = values => values.map(t => h('span', null, t));
+        big.replaceChildren(h('b', null, g.util != null ? String(Math.round(g.util)) : '—'),
+          h('small', 'gd-full', tp('% load')), h('small', 'gd-compact', '%'),
+          h('span', 'gd-temp gd-full', readings(temps)),
+          h('span', 'gd-temp gd-compact', g.temp != null ? summary.join(' · ') : readings(summary)));
 
         const list = [];
-        const mem = gpuMem(g);
-        if (mem) list.push(meter(mem.label === 'VRAM' ? 'VRAM' : tp('GPU memory'), `${r1(mem.used)} / ${Math.round(mem.total)} ${tp('GB')}`, (mem.used / mem.total) * 100));
-        if (!g.integrated && g.sharedTotal && g.sharedUsed != null) list.push(meter(tp('Shared memory'), `${r1(g.sharedUsed)} ${tp('GB')}`, (g.sharedUsed / g.sharedTotal) * 100, '#64748b'));
+        if (mem) list.push(meter(tp(mem.label === 'VRAM' ? 'VRAM' : 'GPU memory'), `${r1(mem.used)} / ${Math.round(mem.total)} ${tp('GB')}`, (mem.used / mem.total) * 100));
+        if (shared) list.push(meter(tp('Shared memory'), `${r1(g.sharedUsed)} ${tp('GB')}`, (g.sharedUsed / g.sharedTotal) * 100, '#64748b'));
         if (g.power != null) {
           list.push(meter(tp('Power'), g.powerLimit ? `${Math.round(g.power)} / ${Math.round(g.powerLimit)} ${tp("W")}` : `${Math.round(g.power)} ${tp("W")}`,
             g.powerLimit ? (g.power / g.powerLimit) * 100 : g.powerPct, '#facc15'));
@@ -2183,7 +3017,7 @@ W.gpu = {
         const hottest = Math.max(g.temp ?? -1, g.hotSpot ?? -1);
         if (hottest >= 0) {
           const max = g.tempMax || (g.hotSpot != null ? 110 : 100);
-          list.push(meter(tp('Temperature'), `${Math.round(hottest)} / ${Math.round(max)}°C`, (hottest / max) * 100, heat(hottest, max)));
+          list.push(meter(tp('Temperature'), `${pcDeg(hottest)} / ${degText(max)}`, (hottest / max) * 100, heat(hottest, max)));
         }
         rows.replaceChildren(...list);
 
@@ -2192,7 +3026,7 @@ W.gpu = {
           g.memClock != null ? tpv('Memory {n} MHz', { n: Math.round(g.memClock) }) : null,
           g.fan != null ? tpv('Fan {n}%', { n: Math.round(g.fan) }) + (g.fanRpm != null ? ' · ' + tpv('{n} rpm', { n: Math.round(g.fanRpm) }) : '')
             : g.fanRpm != null ? tpv('Fan {n} rpm', { n: Math.round(g.fanRpm) }) : null,
-          g.driver ? `Driver ${g.driver}` : null,
+          g.driver ? tpv('Driver {version}', { version: g.driver }) : null,
           g.source ? g.source.split('+').map((x) => GPU_SOURCE[x] || x).join(' + ') : null,
         ].filter(Boolean).map((t) => h('span', 'chip', t)));
       },

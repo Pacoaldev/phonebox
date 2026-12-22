@@ -133,6 +133,30 @@ b47da3d09583268d7bacef2d4375555313bf455af8a3ab16fd4d7ee95082826e  PhoneBoxAgent-
             UpdateService.AssetName("https://github.com/ersinkoc/phonebox/releases/download/v0.9.9/PhoneBoxAgent-0.9.9-win-x64.zip"));
     }
 
+    [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("linux-arm64")]
+    public void TheLinuxTarballIsNotTakenForTheZipTheAgentUpdatesFrom(string rid)
+    {
+        // releases carry a .tar.gz next to each Linux zip (#1936), listed before it here; the updater unpacks only zips
+        using var doc = JsonDocument.Parse($$"""
+            { "tag_name": "v1.0.0", "html_url": "https://example.invalid", "assets": [
+              { "name": "PhoneBoxAgent-1.0.0-{{rid}}.tar.gz", "browser_download_url": "https://example.invalid/PhoneBoxAgent-1.0.0-{{rid}}.tar.gz" },
+              { "name": "PhoneBoxAgent-1.0.0-{{rid}}.zip", "browser_download_url": "https://example.invalid/PhoneBoxAgent-1.0.0-{{rid}}.zip" } ] }
+            """);
+        Assert.Equal($"PhoneBoxAgent-1.0.0-{rid}.zip", UpdateService.AssetName(UpdateService.SelectAssets(doc.RootElement, rid).AgentZip!));
+    }
+
+    [Fact]
+    public void AReleaseWithOnlyATarballHasNoAgentUpdate()
+    {
+        using var doc = JsonDocument.Parse("""
+            { "tag_name": "v1.0.0", "html_url": "https://example.invalid", "assets": [
+              { "name": "PhoneBoxAgent-1.0.0-linux-x64.tar.gz", "browser_download_url": "https://example.invalid/PhoneBoxAgent-1.0.0-linux-x64.tar.gz" } ] }
+            """);
+        Assert.Null(UpdateService.SelectAssets(doc.RootElement, "linux-x64").AgentZip);
+    }
+
     [Fact]
     public void AReleaseWithoutAChecksumFileHasNoSums()
     {
@@ -626,7 +650,7 @@ b47da3d09583268d7bacef2d4375555313bf455af8a3ab16fd4d7ee95082826e  PhoneBoxAgent-
         }
     }
 
-    private sealed class FakeReleaseHandler(string relJson, byte[] apk, string sums, Action? onApk = null) : HttpMessageHandler
+    internal sealed class FakeReleaseHandler(string relJson, byte[] apk, string sums, Action? onApk = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -640,11 +664,104 @@ b47da3d09583268d7bacef2d4375555313bf455af8a3ab16fd4d7ee95082826e  PhoneBoxAgent-
         }
     }
 
-    private sealed class NoopLifetime : IHostApplicationLifetime
+    internal sealed class NoopLifetime : IHostApplicationLifetime
     {
         public CancellationToken ApplicationStarted => CancellationToken.None;
         public CancellationToken ApplicationStopping => CancellationToken.None;
         public CancellationToken ApplicationStopped => CancellationToken.None;
         public void StopApplication() { }
+    }
+
+    [Fact]
+    public async Task StalledDownloadTimesOutAndRemovesPartFile()
+    {
+        var dir = Directory.CreateTempSubdirectory("phonebox-upd-stall-").FullName;
+        try
+        {
+            var cfg = new ConfigStore(Path.Combine(dir, "cfg.json"));
+            var adb = new AdbReverse(cfg, NullLogger<AdbReverse>.Instance);
+            var svc = new UpdateService(cfg, adb, new NoopLifetime(), NullLogger<UpdateService>.Instance)
+            {
+                DownloadsDir = dir,
+                DownloadStallTimeout = TimeSpan.FromMilliseconds(50),
+            };
+            typeof(UpdateService).GetField("_http", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(svc, new HttpClient(new StallingHandler()));
+            await Assert.ThrowsAsync<TaskCanceledException>(() =>
+                svc.DownloadAsync("https://example.com/PhoneBoxAgent-1.0.0.zip", "PhoneBoxAgent-1.0.0.zip", CancellationToken.None));
+            Assert.False(File.Exists(Path.Combine(dir, "PhoneBoxAgent-1.0.0.zip.part")));
+            Assert.False(File.Exists(Path.Combine(dir, "PhoneBoxAgent-1.0.0.zip")));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task AReleaseWithoutAChecksumFileInstallsNothing()
+    {
+        var dir = Directory.CreateTempSubdirectory("phonebox-upd-nosums-").FullName;
+        try
+        {
+            var cfg = new ConfigStore(Path.Combine(dir, "cfg.json"));
+            var adb = new AdbReverse(cfg, NullLogger<AdbReverse>.Instance);
+            var svc = new UpdateService(cfg, adb, new NoopLifetime(), NullLogger<UpdateService>.Instance) { DownloadsDir = dir };
+            var requests = new CountingHandler();
+            typeof(UpdateService).GetField("_http", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(svc, new HttpClient(requests));
+            using var doc = JsonDocument.Parse("""
+                { "tag_name": "v99.0.0", "html_url": "https://example.invalid", "assets": [
+                  { "name": "PhoneBoxAgent-99.0.0-win-x64.zip", "browser_download_url": "https://example.invalid/PhoneBoxAgent-99.0.0-win-x64.zip" },
+                  { "name": "PhoneBox-99.0.0.apk", "browser_download_url": "https://example.invalid/PhoneBox-99.0.0.apk" } ] }
+                """);
+            var release = UpdateService.SelectAssets(doc.RootElement, "win-x64");
+            Assert.NotNull(release.AgentZip);
+            Assert.Null(release.Sums);
+            typeof(UpdateService).GetField("_latest", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(svc, release);
+            var download = typeof(UpdateService).GetMethod("VerifiedDownloadAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            // the agent itself and the phone app alike: refused before anything is downloaded
+            foreach (var (url, name) in new[] { (release.AgentZip!, "PhoneBoxAgent-99.0.0.zip"), (release.Apk!, "PhoneBox-99.0.0.apk") })
+            {
+                var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => (Task<string>)download.Invoke(svc, [url, name, CancellationToken.None])!);
+                Assert.Contains("SHA256SUMS", ex.Message);
+                Assert.False(File.Exists(Path.Combine(dir, name)));
+            }
+            Assert.Equal(0, requests.Count);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    private sealed class CountingHandler : HttpMessageHandler
+    {
+        public int Count;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Count);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("not checked"u8.ToArray()) });
+        }
+    }
+
+    private sealed class StallingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StallingStream()) });
+    }
+
+    private sealed class StallingStream : Stream
+    {
+        private bool _sentFirst;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (!_sentFirst) { _sentFirst = true; "hello"u8.CopyTo(buffer.Span); return 5; }
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return 0;
+        }
     }
 }

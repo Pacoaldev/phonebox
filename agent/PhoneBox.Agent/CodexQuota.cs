@@ -16,7 +16,7 @@ internal static class CodexQuota
     /// On Windows, npm writes a POSIX shell script named `codex` next to `codex.cmd`.
     /// Accept only `.exe` first and then `.cmd` on Windows so the shell script is never selected. A `codex.cmd` counts
     /// only when it is npm's, with `node_modules\@openai\codex` beside it: that is the only kind
-    /// <see cref="StartInfo(string)"/> can start without cmd.exe. A wrapper of the user's own (one that forwards to the
+    /// <see cref="StartInfo(string, string[])"/> can start without cmd.exe. A wrapper of the user's own (one that forwards to the
     /// desktop app's CLI, whose folder changes with every update) is passed over, so the desktop app is found (#709).
     /// </summary>
     internal static string? Find(string? pathEnv, bool isWindows, Func<string?>? findStoreCli = null)
@@ -58,9 +58,10 @@ internal static class CodexQuota
 
     public static Task<QuotaProvider> ReadAsync(string path, CancellationToken ct) => ReadAsync(StartInfo(path), Timeout, ct);
 
-    internal static ProcessStartInfo StartInfo(string path) => StartInfo(path, OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture);
+    internal static ProcessStartInfo StartInfo(string path, params string[] args) =>
+        StartInfo(path, OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture, args);
 
-    internal static ProcessStartInfo StartInfo(string path, bool isWindows, Architecture arch)
+    internal static ProcessStartInfo StartInfo(string path, bool isWindows, Architecture arch, params string[] args)
     {
         // npm's Windows shim sits beside node_modules/@openai/codex. Prefer the bundled native codex.exe
         // so Node isn't needed; fall back to Node + bin/codex.js without invoking cmd.exe.
@@ -86,8 +87,9 @@ internal static class CodexQuota
             }
         }
         else start = new ProcessStartInfo(path);
-        start.ArgumentList.Add("app-server");
         // Stdio is the default transport, including CLI versions before --stdio was added.
+        if (args.Length == 0) start.ArgumentList.Add("app-server");
+        else foreach (var arg in args) start.ArgumentList.Add(arg);
         return start;
     }
 
@@ -129,7 +131,14 @@ internal static class CodexQuota
             {
                 excludeResetCreditDetails = true, supportsLunaReserve = false
             } });
-            return Parse(await Response(2), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var result = await Response(2, allowInvalidParams: true);
+            if (result.ValueKind == JsonValueKind.Undefined)
+            {
+                // Some CLI versions declare this method without parameters.
+                await Send(new { id = 3, method = "account/rateLimits/read" });
+                result = await Response(3);
+            }
+            return Parse(result, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -155,7 +164,7 @@ internal static class CodexQuota
             await process.StandardInput.FlushAsync(deadline.Token);
         }
 
-        async Task<JsonElement> Response(int id)
+        async Task<JsonElement> Response(int id, bool allowInvalidParams = false)
         {
             while (await process.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
             {
@@ -165,16 +174,23 @@ internal static class CodexQuota
                 using (doc)
                 {
                     var root = doc.RootElement;
-                    // Ignore server-initiated requests/notifications even if they reuse id 1 or 2.
+                    // Ignore server-initiated requests/notifications even if they reuse a request ID.
                     if (Prop(root, "method").ValueKind != JsonValueKind.Undefined) continue;
                     var responseId = Prop(root, "id");
                     if (responseId.ValueKind != JsonValueKind.Number || !responseId.TryGetInt32(out var number) || number != id) continue;
-                    var hasError = Prop(root, "error").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
+                    var rpcError = Prop(root, "error");
+                    var hasError = rpcError.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
                     JsonElement result = default;
                     var hasResult = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("result", out result);
                     if (!hasError && !hasResult) continue;
                     if (hasError)
+                    {
+                        var code = Prop(rpcError, "code");
+                        if (allowInvalidParams && code.ValueKind == JsonValueKind.Number
+                            && code.TryGetInt32(out var errorCode) && errorCode is -32600 or -32602)
+                            return default;
                         throw new IOException("Codex app-server rejected " + (id == 1 ? "initialize" : "account/rateLimits/read"));
+                    }
                     if (result.ValueKind != JsonValueKind.Object) throw new IOException("Codex app-server returned an invalid result");
                     return result.Clone();
                 }
@@ -209,6 +225,16 @@ internal static class CodexQuota
             limits.Add(new QuotaLimit(label, percent,
                 reset is >= 0 and <= 253402300799 ? (long)(reset.Value * 1000) : null,
                 minutes is > 0 and <= 525600 ? (long)(minutes.Value * 60) : null,
+                percent >= 95 ? "critical" : percent >= 80 ? "warning" : "normal"));
+        }
+        // Enterprise accounts have no ordinary windows: the spend-control limit is the whole quota (#2248).
+        var spend = Prop(rate, "individualLimit");
+        if (Number(spend, "remainingPercent") is { } remaining && Text(spend, "limit") is not "unlimited")
+        {
+            var percent = Math.Max(0, 100 - remaining);
+            var reset = Number(spend, "resetsAt");
+            limits.Add(new QuotaLimit("Monthly", percent,
+                reset is >= 0 and <= 253402300799 ? (long)(reset.Value * 1000) : null, null,
                 percent >= 95 ? "critical" : percent >= 80 ? "warning" : "normal"));
         }
         if (limits.Count == 0) throw new JsonException("Codex returned no measured quota limits");

@@ -1,13 +1,13 @@
 const { test, expect } = require('@playwright/test');
 
 // Spectrum bars: the demo answers /api/spectrum like the agent (bands only for a widget on an enabled page).
-async function show(page, options = {}, size = { w: 12, h: 3 }) {
+async function show(page, options = {}, size = { w: 12, h: 3 }, display = {}) {
   await page.goto('/panel/');
-  await page.evaluate(({ options, size }) => {
+  await page.evaluate(({ options, size, display }) => {
     localStorage.clear();
-    localStorage.setItem('pb-demo-config', JSON.stringify({ night: { enabled: false }, rules: [], shortcuts: [],
+    localStorage.setItem('pb-demo-config', JSON.stringify({ night: { enabled: false }, rules: [], shortcuts: [], display,
       pages: [{ id: 'test', title: 'Test', enabled: true, widgets: [{ id: 'sp', type: 'spectrum', x: 0, y: 0, ...size, options }] }] }));
-  }, { options, size });
+  }, { options, size, display });
   await page.reload();
   await expect(page.locator('.w-spectrum canvas')).toBeVisible();
 }
@@ -140,4 +140,84 @@ test('album colours take the cover colour, dark at the bottom and light at the t
   await page.evaluate(() => document.documentElement.style.setProperty('--ambient', '30, 60, 230'));
   await expect.poll(tint).toBe('blue');
   expect(errors).toEqual([]);
+});
+
+test('e-ink draws the spectrum at most once every five seconds', async ({ page }) => {
+  await page.clock.install();
+  await show(page, {}, { w: 12, h: 3 }, { eInk: true });
+  await expect(page.locator('body')).toHaveClass(/e-ink/);
+  const canvas = page.locator('.w-spectrum canvas');
+  await canvas.evaluate(el => {
+    window.__spectrumDraws = [];
+    const ctx = el.getContext('2d');
+    const clear = ctx.clearRect;
+    ctx.clearRect = function (...args) {
+      window.__spectrumDraws.push(Date.now());
+      return clear.apply(this, args);
+    };
+  });
+  await page.clock.runFor(11000);
+  const draws = await page.evaluate(() => window.__spectrumDraws);
+  expect(draws.length).toBeGreaterThanOrEqual(2);
+  expect(draws.slice(1).every((time, index) => time - draws[index] >= 4980)).toBe(true);
+  expect(await lit(page)).toBeGreaterThan(500);
+});
+
+test('e-ink clears the bars once the frames stop', async ({ page }) => {
+  await page.clock.install();
+  await show(page, {}, { w: 12, h: 3 }, { eInk: true });
+  await page.clock.runFor(6000);
+  expect(await lit(page)).toBeGreaterThan(500);
+  // the agent stops answering with bands (capture off, connection gone)
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = (url, ...rest) => String(url).includes('/spectrum') ? Promise.reject(new Error('gone')) : original(url, ...rest);
+  });
+  await page.clock.runFor(6000);
+  expect(await lit(page)).toBe(0);
+});
+// A frame pushed by a test, as the stream hands it to the panel
+const pushFrame = (page, bands) => page.evaluate((b) => {
+  window.dispatchEvent(new CustomEvent('phonebox-spectrum', { detail: { b } }));
+}, bands);
+// The agent stops answering with bands: what a re-connect looks like from the panel
+const stopFrames = (page) => page.evaluate(() => {
+  const original = window.fetch;
+  window.fetch = (url, ...rest) => String(url).includes('/spectrum') ? Promise.reject(new Error('gone')) : original(url, ...rest);
+});
+test('a Wi-Fi reconnect does not drop the bars', async ({ page }) => {
+  await page.clock.install();
+  await show(page);
+  await page.clock.runFor(1500);
+  await stopFrames(page);
+  // a reply may already be in flight: let it land, and let that one draw, before the level is measured
+  await page.waitForTimeout(150);
+  await page.clock.runFor(50);
+  const before = await lit(page);
+  expect(before).toBeGreaterThan(500);
+  await page.clock.runFor(900);
+  // still nearly all there: a 600 ms grace would have let them fall a third of the way by now
+  expect(await lit(page)).toBeGreaterThan(before * 0.97);
+  // the frames really are gone this time: the bars fall, as before
+  await page.clock.runFor(4000);
+  expect(await lit(page)).toBe(0);
+});
+test('spectrum bars climb to a new frame instead of jumping to it', async ({ page }) => {
+  await page.clock.install();
+  await show(page);
+  await page.clock.runFor(1500);
+  expect(await lit(page)).toBeGreaterThan(500);
+  // no more frames until the bars are at rest, so the climb below starts from nothing
+  await stopFrames(page);
+  await page.clock.runFor(4000);
+  expect(await lit(page)).toBe(0);
+  await pushFrame(page, Array(48).fill(100));
+  await page.clock.runFor(40);
+  const early = await lit(page);
+  await page.clock.runFor(400);
+  const settled = await lit(page);
+  // one frame in, the bars are on their way and not there yet
+  expect(early).toBeGreaterThan(0);
+  // a loaded runner draws fewer, longer frames, so the first one gets further: a jump would leave no gap at all
+  expect(settled).toBeGreaterThan(early * 1.25);
 });

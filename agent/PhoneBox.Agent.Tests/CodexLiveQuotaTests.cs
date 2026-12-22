@@ -38,6 +38,37 @@ public sealed class CodexLiveQuotaTests
         }, secondary => Assert.Equal("Weekly", secondary.Label));
     }
 
+    [Fact]
+    public void AnIndividualLimitAloneIsAMonthlyLimit()
+    {
+        // Enterprise accounts report a spend-control limit and no ordinary windows (#2248)
+        var quota = Parse("""{"rateLimits":{"primary":null,"individualLimit":{"unit":"credits","limit":"35.00","used":"0.35","remainingPercent":99,"resetsAt":4102444800},"planType":"enterprise"}}""");
+        var limit = Assert.Single(quota.Limits);
+        Assert.Equal("Monthly", limit.Label);
+        Assert.Equal(1, limit.Percent);
+        Assert.Equal(4102444800000, limit.ResetsAt);
+        Assert.Null(limit.WindowSec);
+        Assert.Equal("normal", limit.Severity);
+    }
+
+    [Fact]
+    public void AnIndividualLimitJoinsTheOrdinaryWindows()
+    {
+        var quota = Parse("""{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":4102444800},"individualLimit":{"unit":"credits","limit":"35.00","used":"35.00","remainingPercent":0,"resetsAt":4102444800}}}""");
+        Assert.Equal(2, quota.Limits.Count);
+        Assert.Equal("Monthly", quota.Limits[1].Label);
+        Assert.Equal(100, quota.Limits[1].Percent);
+        Assert.Equal("critical", quota.Limits[1].Severity);
+        Assert.StartsWith("Limit reached", quota.Extra);
+    }
+
+    [Fact]
+    public void AnUnlimitedIndividualLimitIsNotAMeasuredLimit()
+    {
+        // "unlimited" caps carry remainingPercent 100 for compatibility; Codex ignores them for display
+        Assert.Throws<JsonException>(() => Parse("""{"rateLimits":{"primary":null,"secondary":null,"individualLimit":{"unit":"credits","limit":"unlimited","used":"0","remainingPercent":100,"resetsAt":4102444800}}}"""));
+    }
+
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"rateLimits\":{\"primary\":{}}}")]
@@ -145,6 +176,10 @@ public sealed class CodexLiveQuotaTests
             Assert.Equal(node, fallback.FileName);
             Assert.Equal(new[] { script, "app-server" }, fallback.ArgumentList);
             Assert.Empty(fallback.Arguments);
+            var mcp = CodexQuota.StartInfo(cmd, true, System.Runtime.InteropServices.Architecture.X64, "mcp", "get", "phonebox", "--json");
+            Assert.Equal(node, mcp.FileName);
+            Assert.Equal(new[] { script, "mcp", "get", "phonebox", "--json" }, mcp.ArgumentList);
+            Assert.False(mcp.UseShellExecute);
 
             // Prefer bundled native codex.exe when present (no Node needed)
             var native = Path.Combine(root, "node_modules", "@openai", "codex", "vendor", "x86_64-pc-windows-msvc", "codex", "codex.exe");
@@ -289,6 +324,29 @@ public sealed class CodexLiveQuotaTests
                 Assert.False(requests[2].RootElement.GetProperty("params").GetProperty("supportsLunaReserve").GetBoolean());
             }
             finally { foreach (var request in requests) request.Dispose(); }
+        }
+        finally { File.Delete(transcript); }
+    }
+
+    [Theory]
+    [InlineData(-32600)]
+    [InlineData(-32602)]
+    public async Task QuotaRetriesWithoutParamsWhenAppServerRejectsThem(int errorCode)
+    {
+        var transcript = Path.Combine(Path.GetTempPath(), "pb-codex-rpc-" + Guid.NewGuid());
+        var rejected = $"{{\"id\":2,\"error\":{{\"code\":{errorCode}}}}}";
+        var response = "{\"id\":3,\"result\":{\"rateLimits\":" + Rate + "}}";
+        try
+        {
+            var start = Shell(
+                $"[Console]::ReadLine() | Out-Null; [Console]::WriteLine('{{\"id\":1,\"result\":{{}}}}'); [Console]::ReadLine() | Out-Null; [Console]::ReadLine() | Out-Null; [Console]::WriteLine('{rejected}'); [IO.File]::WriteAllText('{transcript}', [Console]::ReadLine()); [Console]::WriteLine('{response}')",
+                $"read -r a; printf '%s\\n' '{{\"id\":1,\"result\":{{}}}}'; read -r b; read -r c; printf '%s\\n' '{rejected}'; read -r retry; printf '%s' \"$retry\" > '{transcript}'; printf '%s\\n' '{response}'");
+            var result = await CodexQuota.ReadAsync(start, TimeSpan.FromSeconds(30), default);
+            Assert.Equal(82, result.Limits[0].Percent);
+            using var request = JsonDocument.Parse(File.ReadAllText(transcript));
+            Assert.Equal(3, request.RootElement.GetProperty("id").GetInt32());
+            Assert.Equal("account/rateLimits/read", request.RootElement.GetProperty("method").GetString());
+            Assert.False(request.RootElement.TryGetProperty("params", out _));
         }
         finally { File.Delete(transcript); }
     }

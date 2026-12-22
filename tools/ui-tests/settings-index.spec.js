@@ -4,6 +4,8 @@
 const { test, expect } = require('@playwright/test');
 
 const generalCards = (page) => page.locator('#nav a[data-slug]');
+// The index has one row per General card: compared with the cards on the page, so a new card needs no edit here.
+const cardCount = (page) => page.locator('#general .card').count();
 const card = (page, slug) => page.locator(`#general .card[data-slug="${slug}"]`);
 
 test('the index groups every general setting under its area', async ({ page }) => {
@@ -13,10 +15,13 @@ test('the index groups every general setting under its area', async ({ page }) =
   await expect(page.locator('#nav .idx-title')).toHaveText([
     'Layout', 'Widgets & data', 'Connections', 'Device', 'AI agents', 'System',
   ]);
-  await expect(generalCards(page)).toHaveCount(36);
+  // a floor, so a card that disappears from the page is still noticed
+  expect(await cardCount(page)).toBeGreaterThanOrEqual(44);
+  await expect(generalCards(page)).toHaveCount(await cardCount(page));
   // One row per card in the DOM, and each row sits in the area its card declares.
-  await expect(page.locator('#nav .idx-group[data-area="device"] a[data-slug]')).toHaveCount(9);
+  await expect(page.locator('#nav .idx-group[data-area="device"] a[data-slug]')).toHaveCount(10);
   await expect(page.locator('#nav a[data-slug="night"]')).toBeVisible();
+  await expect(page.locator('#nav .idx-group[data-area="system"] a[data-slug="localPort"]')).toHaveCount(1);
 });
 
 test('every card declares its area, so a new card cannot drop out of the index', async ({ page }) => {
@@ -59,7 +64,7 @@ test('the filter narrows the index and keeps the open setting open', async ({ pa
   await expect(page.locator('#nav a[data-slug="display"]')).toBeHidden();
   await expect(card(page, 'display')).toBeVisible();
   await page.locator('#idxFilter').fill('');
-  await expect(generalCards(page)).toHaveCount(36);
+  await expect(generalCards(page)).toHaveCount(await cardCount(page));
 });
 
 test('a filter with no match says so and keeps a way back', async ({ page }) => {
@@ -68,7 +73,7 @@ test('a filter with no match says so and keeps a way back', async ({ page }) => 
   await expect(page.locator('#idxEmpty')).toBeVisible();
   await page.locator('#idxClear').click();
   await expect(page.locator('#idxEmpty')).toBeHidden();
-  await expect(generalCards(page)).toHaveCount(36);
+  await expect(generalCards(page)).toHaveCount(await cardCount(page));
 });
 
 test('the old section links still show every card of the section', async ({ page }) => {
@@ -122,6 +127,118 @@ test('a closed setting states its own value in the index', async ({ page }) => {
   // a setting with no single value to report shows no label rather than an empty or invented one
   await expect(page.locator('#nav a[data-slug="calendars"] .st')).toHaveText('');
 });
+test('the device batteries row is on when any of its readers is on', async ({ page }) => {
+  await seed(page, { ...seeded, batteries: { corsair: false, sonix: true } });
+  await page.goto('/settings/#s/device/display');
+  await expect(page.locator('#nav a[data-slug="deviceBatteries"] .st')).toHaveText('On');
+  await seed(page, { ...seeded, batteries: { corsair: false, sonix: false, logitech: true } });
+  await page.goto('/settings/#s/device/display');
+  await expect(page.locator('#nav a[data-slug="deviceBatteries"] .st')).toHaveText('On');
+  await seed(page, { ...seeded, batteries: { corsair: false, sonix: false, logitech: false } });
+  await page.goto('/settings/#s/device/display');
+  await expect(page.locator('#nav a[data-slug="deviceBatteries"] .st')).toHaveText('Off');
+});
+
+test('battery care that can switch nothing asks for setup instead of reading On', async ({ page }) => {
+  test.slow(); // eight full page loads: over the default 30 s on a busy runner
+  const shortcuts = [{ id: 'usb-on', label: 'USB on', cmd: 'uhubctl', args: '-a on' }, { id: 'usb-off', label: 'USB off', cmd: 'uhubctl', args: '-a off' },
+    { id: 'tools', label: 'Tools', subPage: 'tools' }]; // the last key only opens a sub page on the phone
+  const row = page.locator('#nav a[data-slug="battery"] .st');
+  const message = page.locator('#chargeSetup');
+  const open = async (charge, homeAssistant) => {
+    await seed(page, { ...seeded, shortcuts, homeAssistant, charge: { enabled: true, min: 50, max: 80, method: 'ha', ...charge } });
+    await page.goto('/settings/#s/device/battery');
+    await page.reload(); // the same address only changes the hash, and the page would keep the previous config
+  };
+  const ha = { url: 'http://ha.local:8123', token: 'long-lived-token' };
+  await open({}, ha);
+  await expect(row).toHaveText('Needs setup');
+  await expect(message).toBeVisible();
+  // naming the switch is enough, without a save or a reload
+  await page.locator('[data-bind="charge.entity"]').fill('switch.phone_charger');
+  await expect(row).toHaveText('On');
+  await expect(message).toBeHidden();
+
+  // what the agent or Home Assistant would refuse switches nothing either
+  for (const [charge, homeAssistant, why] of [
+    [{ entity: 'switch.phone_charger' }, { url: null, token: null }, 'a switch, but no Home Assistant to ask'],
+    [{ entity: 'switch.phone_charger' }, { ...ha, url: 'ha.local:8123' }, 'an address without http:// or https://'],
+    [{ entity: 'switch.phone_charger' }, { ...ha, token: ' ' }, 'no token: Home Assistant refuses every call'],
+    [{ entity: 'switch' }, ha, 'not an entity id'],
+    [{ method: 'shortcuts', onShortcut: 'usb-on', offShortcut: 'deleted' }, {}, 'a shortcut that is gone'],
+    [{ method: 'shortcuts', onShortcut: 'usb-on', offShortcut: 'tools' }, {}, 'a key that runs no command'],
+  ]) {
+    await open(charge, homeAssistant);
+    await expect(row, why).toHaveText('Needs setup');
+  }
+  // the agent takes a link-local IPv6 address with its zone id, which the browser's URL parser refuses
+  await open({ entity: 'switch.phone_charger' }, { ...ha, url: 'http://[fe80::1%12]:8123' });
+  await expect(row).toHaveText('On');
+  await open({ method: 'shortcuts', onShortcut: 'usb-on', offShortcut: 'usb-off' }, {});
+  await expect(row).toHaveText('On');
+  await open({ enabled: false }, {});
+  await expect(row).toHaveText('Off');
+  await expect(message).toBeHidden();
+});
+
+test("the agent's battery error comes back as soon as an edit names what was missing, without waiting for a poll", async ({ page }) => {
+  // the demo agent never fails a switch: answer like one whose battery care has no switch entity yet, or not at all
+  await page.addInitScript(() => {
+    const wrap = (inner) => (url, opts) => !String(url).endsWith('/api/charge') ? inner(url, opts)
+      : window.__chargeDown ? Promise.reject(new TypeError('Failed to fetch'))
+      : Promise.resolve(new Response(JSON.stringify({ phone: null, power: null, switchedAt: null, error: 'no Home Assistant switch set' }), { status: 200 }));
+    let current = wrap(window.fetch);
+    Object.defineProperty(window, 'fetch', { configurable: true, get: () => current, set: (f) => { current = wrap(f); } });
+  });
+  await seed(page, { ...seeded, homeAssistant: { url: 'http://ha.local:8123', token: 'long-lived-token' }, charge: { enabled: true, min: 50, max: 80, method: 'ha' } });
+  await page.goto('/settings/#s/device/battery');
+  const state = page.locator('#chargeState');
+  await page.evaluate(() => pollCharge());
+  await expect(state).toHaveText('No report from the phone yet'); // the card's own line says what is missing
+  await page.evaluate(() => { window.__chargeDown = true; }); // from here only an edit can redraw the line
+  await page.locator('[data-bind="charge.entity"]').fill('switch.phone_charger');
+  await expect(state).toHaveText('No report from the phone yet · no Home Assistant switch set');
+  await page.locator('[data-bind="charge.entity"]').fill('');
+  await expect(state).toHaveText('No report from the phone yet');
+});
+
+test("battery care names Android's own charge limit instead of reading Off", async ({ page }) => {
+  const row = page.locator('#nav a[data-slug="battery"] .st');
+  const note = page.locator('#chargeAndroid');
+  const open = async (charge, address = '/settings/#s/device/battery') => {
+    await seed(page, { ...seeded, homeAssistant: { url: 'http://ha.local:8123', token: 'long-lived-token' }, charge: { min: 50, max: 80, method: 'ha', entity: 'switch.phone_charger', ...charge } });
+    await page.goto(address);
+    await page.reload(); // the same address only changes the hash, and the page would keep the previous config
+  };
+  // the demo has no adb: answer for the agent, then ask as the page does on its own
+  const limit = (on) => page.evaluate((androidLimit) => {
+    const real = window.realFetch ??= window.fetch;
+    window.fetch = (url, o) => url === '/api/charge' ? Promise.resolve(Response.json({ phone: null, power: null, switchedAt: null, error: null, androidLimit })) : real(url, o);
+    return pollCharge(true);
+  }, on);
+
+  await open({ enabled: false });
+  await expect(row).toHaveText('Off');
+  await expect(note).toBeHidden();
+  await limit(true);
+  await expect(row).toHaveText('By Android');
+  await expect(note).toHaveText("Android already limits charging on this phone. You don't need to turn anything on here.");
+  await limit(false); // turned off on the phone
+  await expect(row).toHaveText('Off');
+  await expect(note).toBeHidden();
+
+  // battery care that is on keeps its own state, next to the note
+  await limit(true);
+  await page.locator('.switch:has([data-bind="charge.enabled"])').click();
+  await expect(row).toHaveText('On');
+  await expect(note).toHaveText('Android also limits charging on this phone.');
+  await page.locator('[data-bind="charge.entity"]').fill('');
+  await expect(row).toHaveText('Needs setup');
+
+  await open({ enabled: false }, '/settings/#pages'); // the menu says it from any section
+  await limit(true);
+  await expect(page.locator('#nav a[data-slug="battery"] .st')).toHaveText('By Android');
+});
 
 test('the index label follows an edit without a reload', async ({ page }) => {
   await seed(page, seeded);
@@ -149,9 +266,11 @@ test('a locale that has no translation for the new strings keeps the English one
 
 test('a status label comes from a control inside its own card', async ({ page }) => {
   await page.goto('/settings/#s/device/display');
+  // a card can stand for several settings: each of them needs a control of its own
   const strays = await page.evaluate(() => [...document.querySelectorAll('#general .card[data-status]')]
-    .filter((card) => !card.querySelector(`[data-bind="${card.dataset.status}"]`))
-    .map((card) => `${card.dataset.slug}: ${card.dataset.status}`));
+    .flatMap((card) => card.dataset.status.split(',').map((p) => p.trim()).filter(Boolean)
+      .filter((path) => !card.querySelector(`[data-bind="${path}"]`))
+      .map((path) => `${card.dataset.slug}: ${path}`)));
   expect(strays).toEqual([]);
 });
 
@@ -195,7 +314,7 @@ test('a closed entry never states a secret', async ({ page }) => {
   const leaks = await page.evaluate(() => {
     const secret = /(token|password|passwd|secret|apikey|key|url|uri|command|cmd|address|user|login|ssid|code)$/i;
     return [...document.querySelectorAll('#general .card[data-status]')]
-      .map((c) => c.dataset.status)
+      .flatMap((c) => c.dataset.status.split(',').map((p) => p.trim()).filter(Boolean))
       .filter((path) => secret.test(path));
   });
   expect(leaks).toEqual([]);
@@ -224,6 +343,26 @@ test('the index reads in Arabic and stays inside the window at phone width', asy
   const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(spill).toBeLessThanOrEqual(0);
 });
+
+test('the index reads in Persian and stays inside the window at phone width', async ({ page }) => {
+  await page.goto('/settings/');
+  await page.evaluate(async () => {
+    const cfg = await (await fetch('/api/settings')).json();
+    cfg.display = { ...cfg.display, language: 'fa' };
+    await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+  });
+  await page.reload();
+  await page.setViewportSize({ width: 512, height: 720 });
+  await page.goto('/settings/#s/device/display');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'fa');
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+  await expect(card(page, 'display')).toBeVisible();
+  await expect(page.locator('#crumb')).toContainText('›');
+  await expect(page.locator('#nav')).not.toContainText('s.area.');
+  await expect(page.locator('#nav')).not.toContainText('s.idx.');
+  const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(spill).toBeLessThanOrEqual(0);
+});
 // the page learns which system it runs on from the agent, and shows those settings only there
 async function openOn(page, os, hash) {
   await page.goto('/settings/' + hash);
@@ -242,9 +381,39 @@ async function openOn(page, os, hash) {
     await loadInfo();
   }, os);
 }
+test('the trusted artwork server setting is offered on Linux', async ({ page }) => {
+  const row = page.locator('#nav a[data-slug="mediaArtwork"]');
+  await openOn(page, 'linux', '#s/layout');
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.getByLabel('Trusted artwork server')).toBeVisible();
+  await openOn(page, 'macos', '#s/layout');
+  await expect(row).toBeHidden();
+});
+
+test('an artwork address that blocks Save is opened so its message can be seen', async ({ page }) => {
+  await openOn(page, 'linux', '#s/data/mediaArtwork');
+  await page.getByLabel('Trusted artwork server').fill('not a url');
+  // another setting is open when Save is pressed: the artwork one is hidden then
+  await page.evaluate(() => { location.hash = '#s/data/weather'; });
+  await expect(card(page, 'weather')).toBeVisible();
+  await expect(page.getByLabel('Trusted artwork server')).toBeHidden();
+  await page.locator('#save').click();
+  await expect(page.getByLabel('Trusted artwork server')).toBeVisible();
+  await expect(page).toHaveURL(/#s\/data\/mediaArtwork$/);
+});
+
+test('a direct artwork settings link opens after Linux is detected', async ({ page }) => {
+  await page.goto('/settings/#s/data/mediaArtwork');
+  await expect(card(page, 'weather')).toBeVisible();
+  await openOn(page, 'linux', '#s/data/mediaArtwork');
+  await expect(page.getByLabel('Trusted artwork server')).toBeVisible();
+  await expect(card(page, 'weather')).toBeHidden();
+});
+
 test('a card this system does not have keeps no row, and its link opens one that is here', async ({ page }) => {
-  // loadInfo() hides the cards that only exist on one system: the phone mic and the Corsair reader are Windows only
-  await openOn(page, 'linux', '#s/device/display');
+  // loadInfo() hides the cards that only exist on one system: neither phone mic nor device batteries is available on macOS
+  await openOn(page, 'macos', '#s/device/display');
   for (const slug of ['phoneMic', 'deviceBatteries']) {
     await expect(page.locator(`#general .card[data-slug="${slug}"]`), slug + ' must be hidden here').toBeHidden();
     await expect(page.locator(`#nav a[data-slug="${slug}"]`), slug + ' must not be offered').toBeHidden();
@@ -262,9 +431,9 @@ test('a card this system does not have keeps no row, and its link opens one that
   await expect(page.locator('#general .card:visible')).toHaveCount(0);
 });
 test('a setting detection takes away does not leave the page on its empty pane', async ({ page }) => {
-  // the page opens the address before it knows the system, so a link to the Windows-only battery reader opens, then the
+  // the page opens the address before it knows the system, so a link to the battery reader opens, then the
   // reader turns out not to exist here: the page must move to a setting this system has instead of showing nothing
-  await openOn(page, 'linux', '#s/device/deviceBatteries');
+  await openOn(page, 'macos', '#s/device/deviceBatteries');
   await expect(page.locator('#general .card:visible')).toHaveCount(1);
   await expect(page.locator('#general .card[data-slug="deviceBatteries"]')).toBeHidden();
   await expect(page.locator('#crumb b')).not.toHaveText('');
@@ -374,6 +543,127 @@ const settled = (page) => page.waitForFunction(() => {
   return !!st && st.textContent.trim() !== '';
 });
 
+test('an area can collapse without closing the setting inside it', async ({ page }) => {
+  await page.goto('/settings/#s/device/night');
+  await settled(page);
+  const toggle = page.getByRole('button', { name: 'Device', exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.focus();
+  await page.keyboard.press('Space');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#nav a[data-slug="night"]')).toBeHidden();
+  await expect(page.locator('#nav a[data-slug="weather"]')).toBeVisible();
+  await expect(card(page, 'night')).toBeVisible();
+  await toggle.press('Enter');
+  await expect(page.locator('#nav a[data-slug="night"]')).toBeVisible();
+});
+
+test('filtering temporarily reveals a collapsed area and clearing restores it', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  const toggle = page.locator('#idx-toggle-connections');
+  const mqtt = page.locator('#nav a[data-slug="mqtt"]');
+  await toggle.click();
+  await expect(mqtt).toBeHidden();
+  const filter = page.locator('#idxFilter');
+  await filter.fill('mqtt');
+  await expect(mqtt).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toBeDisabled();
+  await filter.press('Escape');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toBeEnabled();
+  await expect(mqtt).toBeHidden();
+  await expect(card(page, 'display')).toBeVisible();
+  await page.reload();
+  await settled(page);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('filtering by an area shows its available settings', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  await page.locator('#idxFilter').fill('Connections');
+  await expect(page.locator('#nav a[data-slug="mqtt"]')).toBeVisible();
+  await expect(page.locator('#nav a[data-slug="discord"]')).toBeVisible();
+  await expect(page.locator('#nav a[data-slug="night"]')).toBeHidden();
+  await expect(card(page, 'display')).toBeVisible();
+});
+
+test('opening a deep link expands its collapsed area', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  const toggle = page.locator('#idx-toggle-connections');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await page.goto('/settings/#s/connections/mqtt');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#nav a[data-slug="mqtt"]')).toHaveAttribute('aria-current', 'page');
+  await expect(card(page, 'mqtt')).toBeVisible();
+});
+
+test('opening a setting in a closed area shows it open for that visit only', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  const layout = page.locator('#idx-toggle-layout');
+  await layout.click();
+  await expect(layout).toHaveAttribute('aria-expanded', 'false');
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('pb-settings-index-collapsed') || '[]'));
+  // plain /settings/ lands on the Pages editor, inside Layout
+  await page.goto('/settings/');
+  await expect(layout).toHaveAttribute('aria-expanded', 'true');
+  expect(await stored()).toContain('layout');
+  await page.goto('/settings/#s/device/display');
+  await expect(layout).toHaveAttribute('aria-expanded', 'false');
+  await page.reload();
+  await settled(page);
+  await expect(layout).toHaveAttribute('aria-expanded', 'false');
+  expect(await stored()).toContain('layout');
+});
+
+test('an area shown for the open setting can still be closed and opened', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  const connections = page.locator('#idx-toggle-connections');
+  await connections.click();
+  await page.goto('/settings/#s/connections/mqtt');
+  await expect(connections).toHaveAttribute('aria-expanded', 'true');
+  await connections.click();
+  await expect(connections).toHaveAttribute('aria-expanded', 'false');
+  await connections.click();
+  await expect(connections).toHaveAttribute('aria-expanded', 'true');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('pb-settings-index-collapsed') || '[]')))
+    .not.toContain('connections');
+});
+
+test('a setting opened while filtering moves the visit-only area to its own', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  const layout = page.locator('#idx-toggle-layout');
+  const connections = page.locator('#idx-toggle-connections');
+  await layout.click();
+  await connections.click();
+  await page.goto('/settings/#s/connections/mqtt');
+  await expect(connections).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('#idxFilter').fill('pages');
+  await page.locator('#nav a[href="#pages"]').click();
+  await page.locator('#idxFilter').fill('');
+  await expect(layout).toHaveAttribute('aria-expanded', 'true');
+  await expect(connections).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#nav a[href="#pages"]')).toBeVisible();
+});
+
+test('an area name matches only from the start of a word, so a value filter keeps working', async ({ page }) => {
+  await page.goto('/settings/#s/device/display');
+  await settled(page);
+  const filter = page.locator('#idxFilter');
+  // "Connections" contains "on", but that must not list every Connections row
+  await filter.fill('on');
+  await expect(page.locator('#nav a[data-slug="mqtt"]')).toBeHidden();
+  await filter.fill('conn');
+  await expect(page.locator('#nav a[data-slug="mqtt"]')).toBeVisible();
+});
+
 test('a language change keeps the scroll and the field', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto('/settings/#s/connections/mqtt');
@@ -444,7 +734,59 @@ test('the index prints a value only for the paths it allows', async ({ page }) =
   const weather = rows.find((r) => r.path === 'weather.city');
   expect(weather, 'the weather card must be in the index').toBeTruthy();
   expect(weather.text, 'the path the list allows must print its value').not.toBe('');
-  for (const row of rows.filter((r) => r.text && !['On', 'Off', 'Not set'].includes(r.text))) {
+  for (const row of rows.filter((r) => r.text && !['On', 'Off', 'Not set', 'Needs setup'].includes(r.text))) {
     expect(allowed, row.slug + ' prints "' + row.text + '" and its path is not in the list').toContain(row.path);
   }
+});
+
+test('undoing a website name edit keeps the saved id', async ({ page }) => {
+  const site = { id: 'status-2', name: 'Status', url: 'https://status.example' };
+  await seed(page, { display: { language: 'en' }, websites: { enabled: true, everySec: 60, sites: [site] }, pages: [], night: { enabled: false }, rules: [], shortcuts: [] });
+  await page.goto('/settings/#s/connections/websites');
+  const name = page.locator('.website-site input[aria-label="Name"]');
+  await expect(name).toHaveValue('Status');
+  await name.fill('Other');
+  await name.fill('Status');
+  await page.locator('#save').click();
+  await expect(page.locator('#save')).toBeDisabled();
+  await page.reload();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pb-demo-config') || '{}').websites?.sites?.[0]);
+  expect(saved?.id).toBe('status-2');
+  expect(saved?.name).toBe('Status');
+});
+
+test('undoing a name edit keeps the saved id after rows are rebuilt', async ({ page }) => {
+  const cfg = { display: { language: 'en' }, websites: { enabled: true, everySec: 60, sites: [
+    { id: 'home-server', name: 'Home-Server', url: 'https://a.example' },
+    { id: 'home-server-2', name: 'Home Server', url: 'https://b.example' },
+  ] }, pages: [], night: { enabled: false }, rules: [], shortcuts: [] };
+  await seed(page, cfg);
+  await page.goto('/settings/#s/connections/websites');
+  const name = (n) => page.locator('.website-site').nth(n).locator('input[aria-label="Name"]');
+  await name(1).fill('Temporary'); // the second site's saved id must survive this edit
+  await page.locator('.website-site').first().locator('button').first().click(); // removing the first rebuilds both rows
+  await page.locator('.website-site input[aria-label="Name"]').fill('Home Server'); // undo the edit before saving
+  await page.locator('#save').click();
+  await expect(page.locator('#save')).toBeDisabled();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pb-demo-config') || '{}').websites?.sites);
+  expect(saved).toHaveLength(1);
+  expect(saved[0].id).toBe('home-server-2');
+});
+
+test('Linux receiver queries are opt-in and separate from Windows readers', async ({ page }) => {
+  const row = page.locator('#nav a[data-slug="deviceBatteries"]');
+  await openOn(page, 'linux', '#s/layout');
+  await row.click();
+  const toggle = page.locator('[data-bind="batteries.linuxReceivers"]');
+  await expect(page.locator('#windowsBatteries')).toBeHidden();
+  await expect(page.locator('#linuxBatteriesLabel')).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  await page.locator('#linuxBatteries .switch').click();
+  await expect(toggle).toBeChecked();
+  await expect(row.locator('.st')).toHaveText('On');
+  await openOn(page, 'windows', '#s/device/deviceBatteries');
+  await expect(page.locator('#linuxBatteries')).toBeHidden();
+  await expect(page.locator('#windowsBatteries')).toBeVisible();
+  await openOn(page, 'macos', '#s/layout');
+  await expect(row).toBeHidden();
 });

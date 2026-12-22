@@ -26,6 +26,7 @@
   <a href="README.hi.md">हिन्दी</a> ·
   <a href="README.cs.md">Čeština</a> ·
   <a href="README.ar.md">العربية</a> ·
+  <a href="README.fa.md">فارسی</a> ·
   <a href="README.zh-Hant.md">中文（繁體）</a>
 </p>
 
@@ -51,7 +52,7 @@ Windows, Linux și macOS. Fără root, fără cont PhoneBox și fără serviciu 
 <sub>Exemple de layout-uri cu date demo.</sub></p>
 
 PhoneBox combină o **aplicație Android** pe tot ecranul cu un mic **agent desktop**. Îți construiești panoul într-un
-editor vizual din browser: **peste 140 de widgeturi**, **30 de șabloane**, mai multe pagini și previzualizare în timp real. Conectează mai multe
+editor vizual din browser: **peste 140 de widgeturi**, **31 de șabloane**, mai multe pagini și previzualizare în timp real. Conectează mai multe
 telefoane, fiecare cu propriul layout, sau comută un telefon între mai multe computere asociate.
 
 ## Ce poți face
@@ -194,16 +195,9 @@ Linux cu musl (de exemplu Alpine) nu are build publicat. Vezi [tabelul complet d
 
 ## Extensii din comunitate
 
-Extensiile sunt scrise și întreținute de autorii lor. PhoneBox nu le verifică și nu le distribuie. Ele rulează cu propriile tale
-drepturi pe computer și pot modifica setările PhoneBox prin `PUT /api/settings`, așa că citește ce face o extensie
-înainte să o instalezi.
-
-| Extensie                                                                                       | Ce face                                                                                                                                           | Ce trimite în afara PC-ului                                                                                                                                                                                                                                                                                                                                                                       |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [PhoneBox Games Tab](https://github.com/lucasaz/phonebox-games-tab) (Windows)                  | O pagină Games cu FPS în timp real, coperți și timp de joc, prin API-ul push și un widget Custom HTML                                                     | Numele pachetelor aplicațiilor Store / Xbox, împreună cu limba de afișare și regiunea Windows, către catalogul Microsoft Store (`displaycatalog.mp.microsoft.com`); ID-urile aplicațiilor jocurilor Steam către magazinul Steam (`store.steampowered.com`), pentru adresa copertei; telefonul încarcă imaginile copertelor de pe serverele de imagini Microsoft și Steam, al căror URL conține ID-ul aplicației Steam a jocului |
-| [PhoneBox for GNOME](https://github.com/Gabrielmororo180/phonebox-gnome) (Linux, GNOME)        | CPU și cota sesiunii Claude în bara de sus GNOME; un clic deschide panoul, cu file de pagini, chiar sub ea. Funcționează și ca widget de desktop  | Nimic propriu; panoul pe care îl deschide face aceleași cereri ca pe telefon, de exemplu vremea de la `api.open-meteo.com` (vezi [PRIVACY.md](../PRIVACY.md))                                                                                                                                                                                                                                        |
-| [Phonebox Keyboard Addon](https://github.com/Ultraalmir/Keyboard-Addon-for-PhoneBox) (Windows) | Scurtături globale de tastatură pentru navigarea directă între pagini, plus comenzi Următoarea / Anterioara și un panou de setări în bara de sistem | Nimic; apelează doar agentul local pe `127.0.0.1`                                                                                                                                                                                                                                                                                                                                                 |
-| [PhoneBox Spellbox](https://github.com/OtosanX/phonebox-spellbox) (Windows) | O aplicație însoțitoare și un add-on WoW Forever: vrăji, bare de acțiuni, macrocomenzi, obiecte și comenzi pentru animale pe panou, prin API-ul push și un widget Custom HTML | Datele personajului și ale barelor de acțiuni, etichetele lansatorului și imaginile adăugate de tine, doar către panourile PhoneBox asociate; niciun alt server |
+Extensiile scrise de alți oameni extind PhoneBox: un applet pentru bara de sus GNOME, un ecran tactil ESP32, o aplicație
+pentru iPhone, o pagină homelab, scurtături de tastatură, un radar de avioane, pagini pentru jocuri și altele.
+[Vezi-le pe toate, cu ce trimite fiecare în afara computerului →](COMMUNITY-ADDONS.md) (în engleză)
 
 ## Securitate și confidențialitate
 
