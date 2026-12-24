@@ -26,8 +26,6 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
     private readonly SemaphoreSlim _switchGate = new(1, 1);
     private sealed record HaTarget(string? Entity, string? Url, string? Token);
     private HaTarget? _offHa;
-    /// <summary>The shortcut supply (its power on / off keys) that cut the phone's power, so recovery only goes back to it.</summary>
-    private (string? On, string? Off)? _offShortcuts;
 
     private static bool SameSupply(HaTarget? a, HaTarget b) => a is not null && a.Entity == b.Entity && a.Url == b.Url;
     private static HaTarget RecoveryTarget(HaTarget owner, HaTarget current) =>
@@ -142,18 +140,7 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
                 { _last = null; _lastAt = 0; }
                 return;
             }
-            if (!c.Enabled)
-            {
-                if (_last == "off")
-                {
-                    // recovery only goes back to the shortcut supply that cut the power: a different pair is not switched on in its
-                    // place while the original may still be off (#2289)
-                    if (c.Method == "shortcuts" && _offShortcuts is { } cut && (cut.On != c.OnShortcut || cut.Off != c.OffShortcut))
-                        RefuseRecovery($"the power was cut through the shortcuts '{cut.On}' / '{cut.Off}', which are no longer configured; switch that supply back on yourself, or restore those shortcuts");
-                    else await SwitchCore(c, "on", target);
-                }
-                return;
-            }
+            if (!c.Enabled) { if (_last == "off") await SwitchCore(c, "on", target); return; }
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             // A test "on" for another supply can leave _last at "on" while this one is still tracked off; the tracked
             // supply decides, so a phone that stops reporting still gets its power back.
@@ -181,13 +168,6 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
         finally { _switchGate.Release(); }
     }
 
-    private void RefuseRecovery(string message)
-    {
-        _error = message;
-        if (_loggedFailure == "on: " + message) return;
-        _loggedFailure = "on: " + message;
-        log.LogWarning("charge guard: power on failed: {Error}", message);
-    }
     private async Task<string?> SwitchCore(ChargeConfig c, string action, HaTarget target)
     {
         string? error;
@@ -216,11 +196,7 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
             if (action == "on" && error is null && SameSupply(_offHa, target)) _offHa = null;
         }
         // a failed "on" leaves the plug off: keep the old state so the next pass asks again (never leave the phone unpowered)
-        if (error is null || (action == "off" && submitted))
-        {
-            _last = action;
-            _offShortcuts = action == "off" && c.Method == "shortcuts" ? (c.OnShortcut, c.OffShortcut) : null;
-        }
+        if (error is null || (action == "off" && submitted)) _last = action;
         _lastAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         _error = error;
         if (error is null)
