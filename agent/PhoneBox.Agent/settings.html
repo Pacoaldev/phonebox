@@ -7764,16 +7764,19 @@ function chargeNeedsSetup() {
   }
   return [c.onShortcut, c.offShortcut].some((id) => !id || !(cfg.shortcuts || []).some((s) => s.id === id && String(s.cmd || '').trim() && !actsOnComputer(cfg, id)));
 }
+// .NET's char.IsWhiteSpace (what string.Trim removes): ASCII white space, U+0085, Zs, Zl and Zp; U+FEFF is not white space in .NET
+const NET_SPACE = '\t-\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000';
+const netTrim = (t) => String(t ?? '').replace(new RegExp(`^[${NET_SPACE}]+|[${NET_SPACE}]+$`, 'g'), '');
 /** A key that locks this computer, or switches its screens or sound, can't switch the phone's power (ChargeGuard.ActsOnComputer, #2289): not itself, nor one reached through a macro step or a cycle. */
-const actsDirectlyOnComputer = (s) => [s.cmd, s.toggle ? s.offCmd : ''].some((c) => ['builtin:lock', 'builtin:monitor-off', 'builtin:screens', 'builtin:mute'].includes(String(c || '').trim().toLowerCase()));
+const actsDirectlyOnComputer = (s) => [s.cmd, s.toggle ? s.offCmd : ''].some((c) => ['builtin:lock', 'builtin:monitor-off', 'builtin:screens', 'builtin:mute'].includes(netTrim(c).toLowerCase()));
 function actsOnComputer(cfg, id) {
   const byId = new Map((cfg?.shortcuts || []).map((s) => [s.id, s]));
   const seen = new Map();
   // read like Execute reads a macro step: split at the first colon and trim the kind
   const macroTarget = (step) => {
     const x = String(step), i = x.indexOf(':');
-    if (i <= 0 || x.slice(0, i).trim().toLowerCase() !== 'shortcut') return '';
-    return x.slice(i + 1).trim();
+    if (i <= 0 || netTrim(x.slice(0, i)).toLowerCase() !== 'shortcut') return '';
+    return netTrim(x.slice(i + 1));
   };
   const walk = (key, depth) => {
     const s = byId.get(key);

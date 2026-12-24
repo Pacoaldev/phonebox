@@ -5,7 +5,8 @@ const CONFIG = {
   display: { language: 'en', theme: 'default' }, pages: [], night: { enabled: false },
   shortcuts: [{ id: 'usb', label: 'USB', cmd: 'uhubctl', args: '-a on' }, { id: 'macro', label: 'Macro', cmd: 'builtin:macro', steps: ['wait:1'] },
     { id: 'lock', label: 'Lock', cmd: 'builtin:lock' },
-    { id: 'hub', label: 'Hub', cmd: 'uhubctl', steps: ['shortcut:lock'] }], // steps on a program never run: still a valid switch
+    { id: 'hub', label: 'Hub', cmd: 'uhubctl', steps: ['shortcut:lock'] },
+    { id: 'bom', label: 'Bom', cmd: 'builtin:macro', steps: ['\uFEFFshortcut:lock'] }], // .NET Trim keeps U+FEFF: the executor never sees this as a shortcut step
   charge: { enabled: true, min: 50, max: 80, method: 'shortcuts', onShortcut: 'usb', offShortcut: 'usb' },
 };
 test('a macro that starts reaching the Lock key leaves the battery care pickers at once', async ({ page }) => {
@@ -14,6 +15,7 @@ test('a macro that starts reaching the Lock key leaves the battery care pickers 
   const picker = page.locator('#chargeOffSel option', { hasText: 'Macro' });
   await expect(picker).toHaveCount(1); // a macro of harmless steps can switch the power
   await expect(page.locator('#chargeOffSel option', { hasText: 'Hub' })).toHaveCount(1); // a program keeps its unused steps out of the check
+  await expect(page.locator('#chargeOffSel option', { hasText: 'Bom' })).toHaveCount(1); // and a step with a byte order mark is not a shortcut step
   await page.locator('#deck .key:not(.add)').filter({ hasText: 'Macro' }).click();
   const steps = page.getByPlaceholder(/keys:ctrl\+c/);
   await steps.fill('wait:1\nshortcut:lock');

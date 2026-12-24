@@ -188,6 +188,42 @@ public sealed class ChargeGuardShortcutTests
     }
 
     [Fact]
+    public void AStepWithAByteOrderMarkIsNotAShortcutReference()
+    {
+        // .NET Trim keeps U+FEFF, so the executor reads the kind as "\uFEFFshortcut" (an unknown step) and never runs the lock
+        var cfg = new AgentConfig
+        {
+            Shortcuts =
+            [
+                new Shortcut { Id = "lock", Label = "Lock", Cmd = "builtin:lock" },
+                new Shortcut { Id = "m", Label = "M", Cmd = "builtin:macro", Steps = ["\uFEFFshortcut:lock"] },
+            ],
+        };
+        Assert.Null(ChargeGuard.ActsOnComputer(cfg, "m"));
+    }
+
+    [Fact]
+    public void ASupersededSnapshotGetsTheConflictNotTheChargeError()
+    {
+        const string keys = """[{"id":"lock","label":"Lock","cmd":"builtin:lock"}]""";
+        var dir = Path.Combine(Path.GetTempPath(), "phonebox-charge-acting-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            File.WriteAllText(path, "{\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}");
+            var store = new ConfigStore(path);
+            var (_, staleVersion) = store.GetLive(); // a policy caller reads the legacy snapshot
+            // another window repairs battery care meanwhile
+            Assert.Null(store.Save("{\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":false,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}"));
+            // the stale policy save (still Lock, on the version it read) is a conflict, not a charging repair message
+            Assert.Equal(ConfigStore.Conflict, store.Save("{\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}", staleVersion));
+            Assert.False(store.Get().Charge.Enabled);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void PersistGeneratedWritesTokensWithALegacyLockingBatteryCare()
     {
         var dir = Path.Combine(Path.GetTempPath(), "phonebox-charge-acting-" + Guid.NewGuid().ToString("N"));

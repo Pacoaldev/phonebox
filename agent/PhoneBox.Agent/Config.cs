@@ -2613,7 +2613,12 @@ public sealed partial class ConfigStore(string path)
             var savedShortcuts = onDisk.Charge.Enabled && onDisk.Charge.Method == "shortcuts";
             foreach (var (id, action, savedId) in new[] { (cfg.Charge.OnShortcut, "power on", onDisk.Charge.OnShortcut), (cfg.Charge.OffShortcut, "power off", onDisk.Charge.OffShortcut) })
                 if (ChargeGuard.ActsOnComputer(cfg, id) is { } wrong && !(savedShortcuts && id == savedId && ChargeGuard.ActsOnComputer(onDisk, savedId) is not null))
+                {
+                    // a caller whose snapshot someone else replaced meanwhile (a repaired battery care, say) gets the
+                    // conflict, not a repair message for settings it never saw
+                    if (expectedVersion is { } expected && File.GetLastWriteTimeUtc(path).Ticks != expected) return Conflict;
                     return $"Battery care's {action} shortcut '{wrong.Label}' acts on this computer and can't switch the phone's power; choose another shortcut";
+                }
         }
         if (cfg.Console.Profiles.Count > AppConsole.MaxProfiles) return $"The app console has more than {AppConsole.MaxProfiles} apps";
         foreach (var p in cfg.Console.Profiles)
