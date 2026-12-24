@@ -244,6 +244,38 @@ public sealed class ChargeGuardShortcutTests
     }
 
     [Fact]
+    public async Task APendingShortcutRecoveryIsNotAppliedToADifferentSupply()
+    {
+        await using var f = new ChargeRecoveryFixture(gateOff: false);
+        static string Plug(string id) => "{\"id\":\"" + id + "\",\"label\":\"" + id + "\",\"cmd\":\"builtin:macro\",\"steps\":[\"wait:1\"]}";
+        const string lockKey = "{\"id\":\"lock\",\"label\":\"Lock\",\"cmd\":\"builtin:lock\"}";
+        // a legitimate cutoff through the shortcuts on1 / off1
+        f.ConfigureShortcuts("[" + Plug("on1") + "," + Plug("off1") + "]", on: "on1", off: "off1");
+        Assert.Null(await f.Guard.Switch(f.Settings, "off"));
+        Assert.Equal("off", Power(f));
+        // battery care is turned off and the old on key now reaches the Lock key: its recovery is refused
+        var actingOn = "{\"id\":\"on1\",\"label\":\"on1\",\"cmd\":\"builtin:macro\",\"steps\":[\"shortcut:lock\"]}";
+        f.ConfigureShortcuts("[" + actingOn + "," + Plug("off1") + "," + lockKey + "]", on: "on1", off: "off1", enabled: false);
+        await f.Check();
+        Assert.Equal("off", Power(f));
+        Assert.Contains("'Lock' acts on this computer", Error(f));
+        // a different, valid supply saved while battery care stays off must not be switched on in place of the original
+        f.ConfigureShortcuts("[" + Plug("on2") + "," + Plug("off2") + "]", on: "on2", off: "off2", enabled: false);
+        await f.Check();
+        Assert.Equal("off", Power(f));
+        Assert.Contains("no longer configured", Error(f));
+        // going back to the original, working keys restores the supply that was cut and clears the pending state
+        f.ConfigureShortcuts("[" + Plug("on1") + "," + Plug("off1") + "]", on: "on1", off: "off1", enabled: false);
+        await f.Check();
+        Assert.Equal("on", Power(f));
+        Assert.Null(Error(f));
+    }
+
+    private static string? Power(ChargeRecoveryFixture f) => JsonSerializer.SerializeToElement(f.Guard.Status()).GetProperty("power").GetString();
+
+    private static string? Error(ChargeRecoveryFixture f) => JsonSerializer.SerializeToElement(f.Guard.Status()).GetProperty("error").GetString();
+
+    [Fact]
     public void SaveStillLetsTheUserTurnBatteryCareOffWhenALockKeyWasSaved()
     {
         const string keys = """[{"id":"lock","label":"Lock","cmd":"builtin:lock"}]""";
