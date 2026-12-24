@@ -2603,6 +2603,12 @@ public sealed partial class ConfigStore(string path)
             var offCmd = s.OffCmd ?? (s.Toggle && s.OffArgs is not null ? s.Cmd : null);
             if (offCmd == "builtin:wake" && WakeOnLan.ParseArgs(s.OffArgs, out _, out _) is { } offWakeError) return $"Shortcut '{s.Label}' (off action): {offWakeError}";
         }
+        // battery care switches the phone's charging: a key that acts on the computer (itself, or through a macro or a
+        // cycle) would act on it every time the guard switches, so it is refused here (#2289)
+        if (cfg.Charge.Enabled && cfg.Charge.Method == "shortcuts")
+            foreach (var (id, action) in new[] { (cfg.Charge.OnShortcut, "power on"), (cfg.Charge.OffShortcut, "power off") })
+                if (ChargeGuard.ActsOnComputer(cfg, id) is { } wrong)
+                    return $"Battery care's {action} shortcut '{wrong.Label}' acts on this computer and can't switch the phone's power; choose another shortcut";
         if (cfg.Console.Profiles.Count > AppConsole.MaxProfiles) return $"The app console has more than {AppConsole.MaxProfiles} apps";
         foreach (var p in cfg.Console.Profiles)
             if (AppConsole.Validate(p) is { } consoleError) return consoleError;

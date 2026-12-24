@@ -76,6 +76,27 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
     /// </summary>
     internal static bool ActsOnComputer(Shortcut s) => new[] { s.Cmd, s.Toggle ? s.OffCmd : null }.Any(cmd =>
         cmd?.Trim().ToLowerInvariant() is "builtin:lock" or "builtin:monitor-off" or "builtin:screens" or "builtin:mute");
+    /// <summary>
+    /// The shortcut a battery care power switch with this id would run that acts on this computer: the key itself or one
+    /// it reaches through a macro step ("shortcut:&lt;id&gt;") or a cycle, or null when none does (#2289).
+    /// </summary>
+    internal static Shortcut? ActsOnComputer(AgentConfig cfg, string? id)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return id is null ? null : FindActingOnComputer(cfg, id, seen, 0);
+    }
+    private static Shortcut? FindActingOnComputer(AgentConfig cfg, string id, HashSet<string> seen, int depth)
+    {
+        if (depth > 4 || !seen.Add(id)) return null;
+        var sc = cfg.Shortcuts.FirstOrDefault(s => s.Id == id);
+        if (sc is null) return null;
+        if (ActsOnComputer(sc)) return sc;
+        var targets = (sc.Steps ?? []).Select(x => x.Trim()).Where(x => x.StartsWith("shortcut:", StringComparison.OrdinalIgnoreCase))
+            .Select(x => x["shortcut:".Length..].Trim()).Concat(sc.Cycle ?? []);
+        foreach (var target in targets)
+            if (FindActingOnComputer(cfg, target, seen, depth + 1) is { } found) return found;
+        return null;
+    }
 
     /// <summary>What to do for a battery reading: "on", "off" or null (leave the power as it is).</summary>
     public static string? Decide(ChargeConfig c, PhoneBatteryReport? r, long now, string? last, long lastAt)
@@ -141,10 +162,10 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
             var id = action == "on" ? c.OnShortcut : c.OffShortcut;
             var cfg = config.Get();
             var shortcut = cfg.Shortcuts.FirstOrDefault(s => s.Id == id);
-            var wrong = shortcut is not null && ActsOnComputer(shortcut);
-            submitted = shortcut is not null && !wrong;
+            var wrong = ActsOnComputer(cfg, id);
+            submitted = shortcut is not null && wrong is null;
             error = string.IsNullOrWhiteSpace(id) ? $"no shortcut set for power {action}"
-                : wrong ? $"'{shortcut!.Label}' acts on this computer and can't switch the phone's power; choose another shortcut"
+                : wrong is not null ? $"'{wrong.Label}' acts on this computer and can't switch the phone's power; choose another shortcut"
                 : Shortcuts.Run(cfg, id, log, push, audio);
         }
         else if (string.IsNullOrWhiteSpace(target.Entity)) error = "no Home Assistant switch set";
