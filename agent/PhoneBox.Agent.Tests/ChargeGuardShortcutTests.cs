@@ -36,6 +36,7 @@ public sealed class ChargeGuardShortcutTests
     [InlineData("https://plug.local/off", "https://plug.local/on", false, true)]
     public void OnlyKeysForTheComputerItselfAreRefused(string cmd, string? offCmd, bool refused, bool toggle = false) =>
         Assert.Equal(refused, ChargeGuard.ActsOnComputer(new Shortcut { Cmd = cmd, OffCmd = offCmd, Toggle = toggle }));
+
     [Theory]
     [InlineData("builtin:macro")]
     [InlineData("builtin:cycle")]
@@ -56,6 +57,7 @@ public sealed class ChargeGuardShortcutTests
         }
         finally { Shortcuts.LockComputer = before; }
     }
+
     [Theory]
     [InlineData("lock", "power off")]
     [InlineData("macro", "power off")]
@@ -81,6 +83,53 @@ public sealed class ChargeGuardShortcutTests
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
+
+    [Fact]
+    public void AnUnrelatedChangeSavesWithALegacyLockingBatteryCare()
+    {
+        const string keys = """[{"id":"lock","label":"Lock","cmd":"builtin:lock"}]""";
+        var dir = Path.Combine(Path.GetTempPath(), "phonebox-charge-acting-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            File.WriteAllText(path, "{\"port\":8780,\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}");
+            // a fresh store saves before reading anything, as the installer's port change does
+            Assert.Null(new ConfigStore(path).Save("{\"port\":8781,\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}"));
+            Assert.Equal(8781, new ConfigStore(path).Get().Port);
+            // and a store that read the settings first saves an unrelated edit too
+            var read = new ConfigStore(path);
+            Assert.Equal(8781, read.Get().Port);
+            Assert.Null(read.Save("{\"port\":8782,\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}"));
+            Assert.Equal(8782, read.Get().Port);
+            Assert.Equal("lock", read.Get().Charge.OffShortcut); // the saved battery care choice stays as it was
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true, "macro", "power off")]
+    [InlineData(false, "lock", "power on")]
+    public void AChosenOrReEnabledLockKeyIsStillRefusedBesideALegacyOne(bool wasEnabled, string chosen, string action)
+    {
+        const string keys = """
+            [{"id":"lock","label":"Lock","cmd":"builtin:lock"},
+             {"id":"macro","label":"Macro","cmd":"builtin:macro","steps":["shortcut:lock"]}]
+            """;
+        var dir = Path.Combine(Path.GetTempPath(), "phonebox-charge-acting-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            File.WriteAllText(path, "{\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":" + (wasEnabled ? "true" : "false") + ",\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"lock\"}}");
+            var store = new ConfigStore(path);
+            var error = store.Save("{\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"lock\",\"offShortcut\":\"" + chosen + "\"}}");
+            Assert.Equal($"Battery care's {action} shortcut 'Lock' acts on this computer and can't switch the phone's power; choose another shortcut", error);
+            Assert.Equal(wasEnabled, store.Get().Charge.Enabled); // the refused save left the stored settings unchanged
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     [Fact]
     public void AShorterRouteToAnActingKeyIsStillFound()
     {
@@ -99,6 +148,7 @@ public sealed class ChargeGuardShortcutTests
         };
         Assert.Equal("Lock", ChargeGuard.ActsOnComputer(cfg, "root")?.Label);
     }
+
     [Theory]
     [InlineData("shortcut :lock")]
     [InlineData("shortcut: lock")]
@@ -116,8 +166,29 @@ public sealed class ChargeGuardShortcutTests
         };
         Assert.Equal("Lock", ChargeGuard.ActsOnComputer(cfg, "m")?.Label);
     }
+
     [Fact]
-    public void PersistGeneratedStillWritesTokensForARefusedLegacyConfig()
+    public void OnlyTheReferencesTheCommandRunsAreFollowed()
+    {
+        AgentConfig Config(string cmd, List<string>? steps = null, List<string>? cycle = null) => new()
+        {
+            Shortcuts =
+            [
+                new Shortcut { Id = "lock", Label = "Lock", Cmd = "builtin:lock" },
+                new Shortcut { Id = "usb", Label = "USB", Cmd = "uhubctl" },
+                new Shortcut { Id = "k", Label = "K", Cmd = cmd, Steps = steps, Cycle = cycle },
+            ],
+        };
+        Assert.Null(ChargeGuard.ActsOnComputer(Config("uhubctl", steps: ["shortcut:lock"]), "k")); // a program never runs steps
+        Assert.Null(ChargeGuard.ActsOnComputer(Config("uhubctl", cycle: ["lock"]), "k")); // nor a cycle list
+        Assert.Null(ChargeGuard.ActsOnComputer(Config("builtin:macro", steps: ["wait:1"], cycle: ["lock"]), "k")); // a macro runs only its steps
+        Assert.Null(ChargeGuard.ActsOnComputer(Config("builtin:cycle", steps: ["shortcut:lock"], cycle: ["usb"]), "k")); // a cycle runs only its keys
+        Assert.Equal("Lock", ChargeGuard.ActsOnComputer(Config("builtin:macro", steps: ["shortcut:lock"], cycle: ["usb"]), "k")?.Label);
+        Assert.Equal("Lock", ChargeGuard.ActsOnComputer(Config("builtin:cycle", steps: ["wait:1"], cycle: ["lock"]), "k")?.Label);
+    }
+
+    [Fact]
+    public void PersistGeneratedWritesTokensWithALegacyLockingBatteryCare()
     {
         var dir = Path.Combine(Path.GetTempPath(), "phonebox-charge-acting-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -131,10 +202,11 @@ public sealed class ChargeGuardShortcutTests
             store.PersistGenerated();
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             Assert.Equal(token, doc.RootElement.GetProperty("lan").GetProperty("token").GetString());
-            Assert.NotNull(store.Save(File.ReadAllText(path))); // a settings save of the same config is still refused
+            Assert.Null(store.Save(File.ReadAllText(path))); // the legacy choice itself is already saved, so it stays allowed
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
+
     [Fact]
     public void SaveStillLetsTheUserTurnBatteryCareOffWhenALockKeyWasSaved()
     {

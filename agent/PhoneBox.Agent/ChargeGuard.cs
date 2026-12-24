@@ -76,6 +76,7 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
     /// </summary>
     internal static bool ActsOnComputer(Shortcut s) => new[] { s.Cmd, s.Toggle ? s.OffCmd : null }.Any(cmd =>
         cmd?.Trim().ToLowerInvariant() is "builtin:lock" or "builtin:monitor-off" or "builtin:screens" or "builtin:mute");
+
     /// <summary>
     /// The shortcut a battery care power switch with this id would run that acts on this computer: the key itself or one
     /// it reaches through a macro step ("shortcut:&lt;id&gt;") or a cycle, or null when none does (#2289).
@@ -85,6 +86,7 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
         var seen = new Dictionary<string, int>(StringComparer.Ordinal);
         return id is null ? null : FindActingOnComputer(cfg, id, seen, 0);
     }
+
     private static Shortcut? FindActingOnComputer(AgentConfig cfg, string id, Dictionary<string, int> seen, int depth)
     {
         // a deeper visit can stop at the hop limit before reaching the key, so a shorter one must still be inspected
@@ -93,11 +95,15 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
         var sc = cfg.Shortcuts.FirstOrDefault(s => s.Id == id);
         if (sc is null) return null;
         if (ActsOnComputer(sc)) return sc;
-        var targets = (sc.Steps ?? []).Select(MacroTarget).OfType<string>().Concat(sc.Cycle ?? []);
+        // only the list the command itself runs: a macro's steps, a cycle's keys; leftovers on another command never run
+        var targets = new List<string>();
+        if (sc.Cmd == "builtin:macro") targets.AddRange((sc.Steps ?? []).Select(MacroTarget).OfType<string>());
+        if (sc.Cmd == "builtin:cycle") targets.AddRange(sc.Cycle ?? []);
         foreach (var target in targets)
             if (FindActingOnComputer(cfg, target, seen, depth + 1) is { } found) return found;
         return null;
     }
+
     /// <summary>The shortcut a macro step runs, read the way Execute reads it: split at the first colon and trim the kind.</summary>
     private static string? MacroTarget(string step)
     {

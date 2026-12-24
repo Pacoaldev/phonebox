@@ -7781,7 +7781,10 @@ function actsOnComputer(cfg, id) {
     if (!s || depth > 4 || (seen.has(key) && seen.get(key) <= depth)) return false;
     seen.set(key, depth);
     if (actsDirectlyOnComputer(s)) return true;
-    const targets = (s.steps || []).map(macroTarget).filter(Boolean).concat(s.cycle || []);
+    // only the list the command itself runs: a macro's steps, a cycle's keys; leftovers on another command never run
+    const targets = [];
+    if (s.cmd === 'builtin:macro') targets.push(...(s.steps || []).map(macroTarget).filter(Boolean));
+    if (s.cmd === 'builtin:cycle') targets.push(...(s.cycle || []));
     return targets.some((t) => walk(t, depth + 1));
   };
   return !!id && walk(id, 0);
@@ -8310,9 +8313,10 @@ function renderEditor() {
     const kind = kindOf(s);
     if (ownState(cmd)) { delete s.stateKey; delete s.offCmd; delete s.offArgs; }
     upd('cmd', cmd, false);
+    renderChargeShortcuts();
     if (kindOf(s) === kind) return;
     clearForKind(s, kindOf(s));
-    changed(); renderEditor();
+    changed(); renderEditor(); renderChargeShortcuts();
   };
   const cmdIn = h('input', { type: 'text', id: 'keyCmd', class: 'technical-input', value: s.cmd || '', placeholder: t('s.k.cmdPlaceholder'), oninput: (e) => setCmd(e.target.value) });
   const preset = h('select', { onchange: (e) => {
