@@ -7768,14 +7768,20 @@ function chargeNeedsSetup() {
 const actsDirectlyOnComputer = (s) => [s.cmd, s.toggle ? s.offCmd : ''].some((c) => ['builtin:lock', 'builtin:monitor-off', 'builtin:screens', 'builtin:mute'].includes(String(c || '').trim().toLowerCase()));
 function actsOnComputer(cfg, id) {
   const byId = new Map((cfg?.shortcuts || []).map((s) => [s.id, s]));
-  const seen = new Set();
+  const seen = new Map();
+  // read like Execute reads a macro step: split at the first colon and trim the kind
+  const macroTarget = (step) => {
+    const x = String(step), i = x.indexOf(':');
+    if (i <= 0 || x.slice(0, i).trim().toLowerCase() !== 'shortcut') return '';
+    return x.slice(i + 1).trim();
+  };
   const walk = (key, depth) => {
     const s = byId.get(key);
-    if (!s || depth > 4 || seen.has(key)) return false;
-    seen.add(key);
+    // a deeper visit can stop at the hop limit before reaching the key, so a shorter one must still be checked
+    if (!s || depth > 4 || (seen.has(key) && seen.get(key) <= depth)) return false;
+    seen.set(key, depth);
     if (actsDirectlyOnComputer(s)) return true;
-    const targets = (s.steps || []).map((x) => String(x).trim()).filter((x) => x.toLowerCase().startsWith('shortcut:'))
-      .map((x) => x.slice('shortcut:'.length).trim()).concat(s.cycle || []);
+    const targets = (s.steps || []).map(macroTarget).filter(Boolean).concat(s.cycle || []);
     return targets.some((t) => walk(t, depth + 1));
   };
   return !!id && walk(id, 0);
@@ -7792,13 +7798,17 @@ function renderChargeSetup() {
   $('chargeAndroid').textContent = t(cfg?.charge?.enabled ? 's.battery.androidToo' : 's.battery.androidOnly');
   drawChargeState();
 }
+function renderChargeShortcuts() {
+  if (cfg.charge?.method !== 'shortcuts') return;
+  for (const [id, key] of [['chargeOnSel', 'onShortcut'], ['chargeOffSel', 'offShortcut']])
+    $(id).replaceChildren(h('option', { value: '' }, t('s.r.pickShortcut')), ...(cfg.shortcuts || []).filter((s) => !actsOnComputer(cfg, s.id) || s.id === cfg.charge[key]) // a saved wrong one stays visible, with the warning below
+      .map((s) => h('option', { value: s.id, selected: s.id === cfg.charge[key] }, plain(`${s.icon || ''} ${s.label}`) || s.id)));
+}
 function renderCharge() {
   cfg.charge ??= { enabled: false, min: 50, max: 80, method: 'ha' };
   const sc = cfg.charge.method === 'shortcuts';
   $('chargeHa').hidden = sc; $('chargeOn').hidden = $('chargeOff').hidden = !sc;
-  for (const [id, key] of [['chargeOnSel', 'onShortcut'], ['chargeOffSel', 'offShortcut']])
-    $(id).replaceChildren(h('option', { value: '' }, t('s.r.pickShortcut')), ...(cfg.shortcuts || []).filter((s) => !actsOnComputer(cfg, s.id) || s.id === cfg.charge[key]) // a saved wrong one stays visible, with the warning below
-      .map((s) => h('option', { value: s.id, selected: s.id === cfg.charge[key] }, plain(`${s.icon || ''} ${s.label}`) || s.id)));
+  renderChargeShortcuts();
   renderChargeSetup();
 }
 // typed answers are offered only while the phone answers Claude Code's questions at all (the agent checks both too)
@@ -8461,7 +8471,7 @@ function actionFields(s, upd, text, cmdIn, preset) {
       const k = e.target.value;
       s.cmd = k === 'run' || k === 'folder' ? '' : 'builtin:' + k;
       clearForKind(s, k);
-      changed(); renderEditor(); renderDeckKeysOnly();
+      changed(); renderEditor(); renderDeckKeysOnly(); renderChargeShortcuts();
       // a key opens a folder or a sub page, not both: with a page chosen below, a folder is not offered
     } }, ...Object.entries(KINDS()).map(([k, l]) => h('option', { value: k, selected: k === kind, disabled: k === 'folder' && !!s.subPage }, l))))];
   if (kind === 'folder') return [...fields, ...folderFields(s)];
@@ -8481,16 +8491,16 @@ function actionFields(s, upd, text, cmdIn, preset) {
     const choices = cfg.shortcuts.filter((o) => o !== s && o.id && !o.folder);
     const rows = (s.cycle ??= []).map((id, i) => h('div', { class: 'row', style: { alignItems: 'center', gap: '8px', marginBottom: '6px' } },
       h('span', { class: 'hint' }, (i + 1) + '.'),
-      h('select', { onchange: (e) => { s.cycle[i] = e.target.value; changed(); } },
+      h('select', { onchange: (e) => { s.cycle[i] = e.target.value; changed(); renderChargeShortcuts(); } },
         ...choices.map((o) => h('option', { value: o.id, selected: o.id === id }, o.label || o.id))),
-      h('button', { class: 'btn sm', type: 'button', 'aria-label': t('s.k.remove'), onclick: () => { s.cycle.splice(i, 1); changed(); renderEditor(); } }, '×')));
+      h('button', { class: 'btn sm', type: 'button', 'aria-label': t('s.k.remove'), onclick: () => { s.cycle.splice(i, 1); changed(); renderEditor(); renderChargeShortcuts(); } }, '×')));
     fields.push(h('div', { class: 'field' }, h('label', {}, t('s.k.cycleKeys')), ...rows,
-      h('button', { class: 'btn sm', type: 'button', disabled: !choices.length || s.cycle.length >= 20, onclick: () => { s.cycle.push(choices[0].id); changed(); renderEditor(); } }, t('s.k.cycleAdd')),
+      h('button', { class: 'btn sm', type: 'button', disabled: !choices.length || s.cycle.length >= 20, onclick: () => { s.cycle.push(choices[0].id); changed(); renderEditor(); renderChargeShortcuts(); } }, t('s.k.cycleAdd')),
       h('span', { class: 'hint' }, t('s.k.cycleHint')),
       ...(s.cycle.length < 2 ? [h('span', { class: 'hint' }, t('s.k.cycleFew'))] : [])));
   } else {
     fields.push(h('div', { class: 'field' }, h('label', {}, t('s.k.steps')),
-      area((s.steps || []).join('\n'), 'keys:ctrl+c\nwait:200\ntext:Hello\nshortcut:terminal', 6, (e) => upd('steps', e.target.value.split('\n').map((x) => x.trim()).filter(Boolean), false)),
+      area((s.steps || []).join('\n'), 'keys:ctrl+c\nwait:200\ntext:Hello\nshortcut:terminal', 6, (e) => { upd('steps', e.target.value.split('\n').map((x) => x.trim()).filter(Boolean), false); renderChargeShortcuts(); }),
       h('span', { class: 'hint macro-help' }, t('s.k.macroHint')), h('span', { class: 'hint' }, t('s.k.clipboardWarn'))));
   }
   if (osName === 'macos' && kind !== 'run' && kind !== 'cycle') fields.push(h('p', { class: 'hint' }, t('s.k.macosPermission')));

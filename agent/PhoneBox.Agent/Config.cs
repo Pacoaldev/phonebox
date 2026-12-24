@@ -2577,9 +2577,11 @@ public sealed partial class ConfigStore(string path)
     /// Same as <see cref="Save(string, long?)"/>, and reports the version it wrote while it still holds the lock. With
     /// <paramref name="replaceUnreadable"/> (the settings page only) a file that could not be read is kept as
     /// <see cref="UnreadableCopy"/> and replaced. Every other save, such as a note edited on a phone, is refused then: it
-    /// would turn the older settings or the defaults in memory into the saved ones.
+    /// would turn the older settings or the defaults in memory into the saved ones. <paramref name="rewriteFromDisk"/>
+    /// (PersistGenerated only) writes back the settings just read from the file, so the battery care rule added for
+    /// #2289 must not keep its generated tokens and ids from reaching the disk; settings edits are still refused.
     /// </summary>
-    public string? Save(string json, long? expectedVersion, out long savedVersion, bool replaceUnreadable = false)
+    public string? Save(string json, long? expectedVersion, out long savedVersion, bool replaceUnreadable = false, bool rewriteFromDisk = false)
     {
         savedVersion = 0;
         AgentConfig cfg;
@@ -2605,7 +2607,7 @@ public sealed partial class ConfigStore(string path)
         }
         // battery care switches the phone's charging: a key that acts on the computer (itself, or through a macro or a
         // cycle) would act on it every time the guard switches, so it is refused here (#2289)
-        if (cfg.Charge.Enabled && cfg.Charge.Method == "shortcuts")
+        if (!rewriteFromDisk && cfg.Charge.Enabled && cfg.Charge.Method == "shortcuts")
             foreach (var (id, action) in new[] { (cfg.Charge.OnShortcut, "power on"), (cfg.Charge.OffShortcut, "power off") })
                 if (ChargeGuard.ActsOnComputer(cfg, id) is { } wrong)
                     return $"Battery care's {action} shortcut '{wrong.Label}' acts on this computer and can't switch the phone's power; choose another shortcut";
@@ -3519,7 +3521,7 @@ public sealed partial class ConfigStore(string path)
             if (!damagedIcons && sameMachines && onDisk?.Lan?.Token == c.Lan.Token && onDisk?.Lan?.WebhookToken == c.Lan.WebhookToken) return;
         }
         catch { }
-        Save(JsonSerializer.Serialize(c, WriteOpts), version);
+        Save(JsonSerializer.Serialize(c, WriteOpts), version, out _, rewriteFromDisk: true);
     }
 
     private static string Cap(string s, int max) => s.Length > max ? s[..max] : s;

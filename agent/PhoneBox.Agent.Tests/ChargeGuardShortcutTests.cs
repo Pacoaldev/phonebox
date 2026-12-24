@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PhoneBox.Agent;
 using Xunit;
 
@@ -77,6 +78,60 @@ public sealed class ChargeGuardShortcutTests
             var error = store.Save("{\"shortcuts\":" + keys + ",\"charge\":{\"enabled\":true,\"method\":\"shortcuts\",\"onShortcut\":\"" + on + "\",\"offShortcut\":\"" + off + "\"}}");
             Assert.Equal($"Battery care's {action} shortcut 'Lock' acts on this computer and can't switch the phone's power; choose another shortcut", error);
             Assert.False(store.Get().Charge.Enabled);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+    [Fact]
+    public void AShorterRouteToAnActingKeyIsStillFound()
+    {
+        // the long branch reaches x at depth four and its lock at depth five: the shorter root -> x -> lock must still be checked
+        var cfg = new AgentConfig
+        {
+            Shortcuts =
+            [
+                new Shortcut { Id = "lock", Label = "Lock", Cmd = "builtin:lock" },
+                new Shortcut { Id = "x", Label = "X", Cmd = "builtin:macro", Steps = ["shortcut:lock"] },
+                new Shortcut { Id = "c", Label = "C", Cmd = "builtin:macro", Steps = ["shortcut:x"] },
+                new Shortcut { Id = "b", Label = "B", Cmd = "builtin:macro", Steps = ["shortcut:c"] },
+                new Shortcut { Id = "a", Label = "A", Cmd = "builtin:macro", Steps = ["shortcut:b"] },
+                new Shortcut { Id = "root", Label = "Root", Cmd = "builtin:macro", Steps = ["if:push:never-set", "shortcut:a", "endif", "shortcut:x"] },
+            ],
+        };
+        Assert.Equal("Lock", ChargeGuard.ActsOnComputer(cfg, "root")?.Label);
+    }
+    [Theory]
+    [InlineData("shortcut :lock")]
+    [InlineData("shortcut: lock")]
+    [InlineData(" SHORTCUT : lock ")]
+    [InlineData("Shortcut:lock")]
+    public void MacroStepsAreReadLikeTheExecutor(string step)
+    {
+        var cfg = new AgentConfig
+        {
+            Shortcuts =
+            [
+                new Shortcut { Id = "lock", Label = "Lock", Cmd = "builtin:lock" },
+                new Shortcut { Id = "m", Label = "M", Cmd = "builtin:macro", Steps = [step] },
+            ],
+        };
+        Assert.Equal("Lock", ChargeGuard.ActsOnComputer(cfg, "m")?.Label);
+    }
+    [Fact]
+    public void PersistGeneratedStillWritesTokensForARefusedLegacyConfig()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "phonebox-charge-acting-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            File.WriteAllText(path, """{"shortcuts":[{"id":"lock","label":"Lock","cmd":"builtin:lock"}],"charge":{"enabled":true,"method":"shortcuts","onShortcut":"lock","offShortcut":"lock"}}""");
+            var store = new ConfigStore(path);
+            var token = store.Get().Lan.Token;
+            Assert.False(string.IsNullOrWhiteSpace(token));
+            store.PersistGenerated();
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            Assert.Equal(token, doc.RootElement.GetProperty("lan").GetProperty("token").GetString());
+            Assert.NotNull(store.Save(File.ReadAllText(path))); // a settings save of the same config is still refused
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

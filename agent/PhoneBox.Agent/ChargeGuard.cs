@@ -82,20 +82,29 @@ public sealed class ChargeGuard(ConfigStore config, HomeAssistant ha, PushStore 
     /// </summary>
     internal static Shortcut? ActsOnComputer(AgentConfig cfg, string? id)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
         return id is null ? null : FindActingOnComputer(cfg, id, seen, 0);
     }
-    private static Shortcut? FindActingOnComputer(AgentConfig cfg, string id, HashSet<string> seen, int depth)
+    private static Shortcut? FindActingOnComputer(AgentConfig cfg, string id, Dictionary<string, int> seen, int depth)
     {
-        if (depth > 4 || !seen.Add(id)) return null;
+        // a deeper visit can stop at the hop limit before reaching the key, so a shorter one must still be inspected
+        if (depth > 4 || (seen.TryGetValue(id, out var at) && at <= depth)) return null;
+        seen[id] = depth;
         var sc = cfg.Shortcuts.FirstOrDefault(s => s.Id == id);
         if (sc is null) return null;
         if (ActsOnComputer(sc)) return sc;
-        var targets = (sc.Steps ?? []).Select(x => x.Trim()).Where(x => x.StartsWith("shortcut:", StringComparison.OrdinalIgnoreCase))
-            .Select(x => x["shortcut:".Length..].Trim()).Concat(sc.Cycle ?? []);
+        var targets = (sc.Steps ?? []).Select(MacroTarget).OfType<string>().Concat(sc.Cycle ?? []);
         foreach (var target in targets)
             if (FindActingOnComputer(cfg, target, seen, depth + 1) is { } found) return found;
         return null;
+    }
+    /// <summary>The shortcut a macro step runs, read the way Execute reads it: split at the first colon and trim the kind.</summary>
+    private static string? MacroTarget(string step)
+    {
+        var i = step.IndexOf(':');
+        if (i <= 0 || !step[..i].Trim().Equals("shortcut", StringComparison.OrdinalIgnoreCase)) return null;
+        var value = step[(i + 1)..].Trim();
+        return value.Length > 0 ? value : null;
     }
 
     /// <summary>What to do for a battery reading: "on", "off" or null (leave the power as it is).</summary>
