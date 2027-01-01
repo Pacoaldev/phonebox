@@ -594,7 +594,7 @@ W.media = {
         api('/media/tap?widget=' + encodeURIComponent(widgetKey), 'POST', 5000).catch(() => {});
       };
       let titleTap = null;
-      titleEl.addEventListener('pointerdown', (e) => { titleTap = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
+      titleEl.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && e.button !== 0) return; titleTap = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
       titleEl.addEventListener('pointercancel', () => { titleTap = null; });
       titleEl.addEventListener('pointerup', (e) => {
         if (!titleTap || titleTap.id !== e.pointerId) return;

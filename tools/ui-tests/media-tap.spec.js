@@ -66,6 +66,15 @@ test('a tap that slides across the title triggers nothing', async ({ page }) => 
   expect(await taps(page)).toEqual([]);
 });
 
+test('a right-button click on the title triggers nothing', async ({ page }) => {
+  await open(page, { tapAction: 'show-tab' });
+  await apply(page);
+  const box = await title(page).boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+  await page.waitForTimeout(150);
+  expect(await taps(page)).toEqual([]);
+});
+
 test('without the option, with a removed shortcut or while idle the title is not tappable', async ({ page }) => {
   await open(page, {});
   await apply(page);
