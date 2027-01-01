@@ -569,6 +569,43 @@ W.media = {
     top.addEventListener('pointercancel', () => { swipe = null; setTop(0, 1, 220); });
     // both the computer and the phone play: a two-sided switch shows which one the widget follows
     q('.m-swap').addEventListener('click', () => { haptic(); setMediaChoice(resolved().swapPhone ? 'mac' : 'phone', widgetKey); });
+    // tapping the track title runs the shortcut this widget's Tap action option names, when one is picked (#2948):
+    // the phone sends only which widget was tapped, and the agent looks the shortcut up itself. Only while a
+    // computer-side player is shown, so the phone's own song or an empty widget never offers it.
+    const titleEl = q('.m-title');
+    const tapShortcut = typeof o.tapAction === 'string' && o.tapAction ? (cfg.shortcuts || []).find((s) => s.id === o.tapAction) : null;
+    const canTap = (m) => !!tapShortcut && !!m && !m.idle && !onPhoneSide(resolved(), m);
+    const setTap = (on) => {
+      box.classList.toggle('media-tapable', on);
+      titleEl.classList.toggle('m-title-tap', on);
+      if (on && !titleEl.hasAttribute('role')) {
+        titleEl.setAttribute('role', 'button');
+        titleEl.setAttribute('tabindex', '0');
+        titleEl.setAttribute('aria-label', tapShortcut.label || tapShortcut.id);
+      } else if (!on && titleEl.hasAttribute('role')) {
+        titleEl.removeAttribute('role'); titleEl.removeAttribute('tabindex'); titleEl.removeAttribute('aria-label');
+      }
+    };
+    if (tapShortcut && widgetKey) {
+      const runTap = () => {
+        const m = resolved().media;
+        if (!canTap(m)) return;
+        haptic();
+        api('/media/tap?widget=' + encodeURIComponent(widgetKey), 'POST', 5000).catch(() => {});
+      };
+      let titleTap = null;
+      titleEl.addEventListener('pointerdown', (e) => { titleTap = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
+      titleEl.addEventListener('pointercancel', () => { titleTap = null; });
+      titleEl.addEventListener('pointerup', (e) => {
+        if (!titleTap || titleTap.id !== e.pointerId) return;
+        const dx = Math.abs(e.clientX - titleTap.x), dy = Math.abs(e.clientY - titleTap.y);
+        titleTap = null;
+        if (dx > 10 || dy > 10) return;
+        e.stopPropagation();
+        runTap();
+      });
+      titleEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); runTap(); } });
+    }
     // tapping the album cover while showing a phone player opens that player so the user can change playlists
     const artWrap = q('.art-wrap');
     let artTap = null;
@@ -974,6 +1011,7 @@ W.media = {
         // "0:00 / 0:00" that reads as the start of the video; a radio stream keeps its LIVE
         box.classList.toggle('no-length', !!m && !(m.durMs > 0) && m.app !== 'Internet Radio');
         box.classList.toggle('phone-song', !!m?.phone || source === 'phone' || sw.swapPhone); // phone-only / phone tracks need no computer: the offline message stays off
+        setTap(canTap(m));
         q('.m-swap').toggleAttribute('hidden', !sw.swapOn);
         q('.m-swap').classList.toggle('phone', sw.swapPhone);
         renderPhonePlayers(sw, m);
@@ -1005,6 +1043,7 @@ W.media = {
           setText(q('.m-dur'), '0:00');
           paintAria(0); barAttr('aria-disabled', 'true');
           if (artKey !== '') { artKey = ''; img.classList.remove('on'); setArtColor(null); }
+          setTap(false);
           return;
         }
         box.classList.toggle('playing', m.playing);

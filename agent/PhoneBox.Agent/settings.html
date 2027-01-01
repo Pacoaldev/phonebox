@@ -2483,6 +2483,7 @@ for (const { id, label } of window.PhoneBoxThemes.slice(1)) {
 <script src="../panel/locale-zz-dnd.js"></script>
 <script src="../panel/locale-zz-gauge-look.js"></script>
 <script src="../panel/locale-zz-theme-dotmatrix.js"></script>
+<script src="../panel/locale-zz-media-tap.js"></script>
 <script src="../panel/i18n.js"></script>
 <script src="../panel/translation-notes.js"></script>
 <script src="../panel/appearance.js"></script>
@@ -5278,7 +5279,7 @@ function buildOptionField(w, o, onValChange, stack) {
         ...(cfg.cameras?.sources || []).map((c) => h('option', { value: c.id, selected: c.id === v },
           c.name || (c.kind === 'desktop' ? t('s.camera.screenName') : c.kind === 'tab' ? t('s.camera.tabName') : (c.url || '').replace(/\/\/[^/@]*@/, '//'))))));
     case 'shortcut':
-      return field(h('select', { onchange: (e) => set(o.key, e.target.value) }, h('option', { value: '' }, t('s.js.firstShortcut')),
+      return field(h('select', { onchange: (e) => set(o.key, e.target.value) }, h('option', { value: '' }, o.emptyLabel || t('s.js.firstShortcut')),
         ...cfg.shortcuts.map((s) => h('option', { value: s.id, selected: s.id === v }, plain(`${s.icon} ${s.label}`) || s.id))),
         h('span', { class: 'hint' }, t('s.js.newShortcutsId')));
     case 'pages': {
@@ -10671,6 +10672,7 @@ function localizeCatalog() {
     for (const o of w.options || []) {
       if (o.label) o.label = tc(o.label);
       if (o.labelWhen?.label) o.labelWhen.label = tc(o.labelWhen.label);
+      if (o.emptyLabel) o.emptyLabel = tc(o.emptyLabel);
       if (o.section) o.section = tc(o.section);
       for (const c of o.choices || []) if (c[1]) c[1] = tc(c[1]);
     }

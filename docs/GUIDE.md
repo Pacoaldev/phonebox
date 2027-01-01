@@ -1071,6 +1071,13 @@ phone's graphics chip: with **Reduced motion**, the **e-ink** theme, **Graphics:
 acceleration, the widget shows the list instead, whatever the option says. LRCLIB stays credited in the corner. Untimed lyrics
 and players with no position are a page, as before. The looks are adapted from [backlit](https://github.com/VedSoni-dev/backlit) (MIT).
 
+## Now playing tap action
+A **Now playing** card can run one of this computer's shortcuts when you tap its track title: pick it under
+**Tap the track title: run this shortcut** in the widget's settings (**Off** by default). The phone sends only which
+widget was tapped; the agent looks up the shortcut and runs it, so no command or address ever comes from the phone.
+Only a computer-side player offers it (not the phone's own song, not while idle), and a shortcut that no longer
+exists, or a widget that is hidden or removed, runs nothing. For example, a shortcut can find the browser tab that
+is playing the track and bring it to the front.
 ## Layout editor & settings
 
 Double-click the tray icon on Windows (or open <http://127.0.0.1:8765>):
