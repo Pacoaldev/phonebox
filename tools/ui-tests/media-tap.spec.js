@@ -110,6 +110,19 @@ test('a shortcut made after the widget was built works, and the track title is p
   await expect.poll(() => taps(page)).toHaveLength(1);
 });
 
+test('a tap on the title ends the card\'s own swipe gesture, so the card does not follow a later cursor move', async ({ page }) => {
+  await open(page, { tapAction: 'show-tab', volume: true });
+  await apply(page, { app: 'Chrome', title: 'Playing in a tab', artist: 'Artist', album: '', playing: true, posMs: 30000, durMs: 200000, canSeek: true, ageMs: 0, players: 2, playerIndex: 0 });
+  await expect(title(page)).toHaveAttribute('role', 'button');
+  await title(page).click();
+  await expect.poll(() => taps(page)).toHaveLength(1);
+  const top = page.locator('[data-id="media-test"] .m-top');
+  const box = await top.boundingBox();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2);
+  await page.mouse.move(box.x + 100, box.y + box.height / 2, { steps: 4 });
+  expect(await top.evaluate((el) => el.style.transform)).toBe('');
+});
+
 test('without the option, with a removed shortcut or while idle the title is not tappable', async ({ page }) => {
   await open(page, {});
   await apply(page);

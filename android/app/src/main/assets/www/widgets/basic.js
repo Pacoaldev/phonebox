@@ -612,7 +612,7 @@ W.media = {
         const p = titleTap;
         titleTap = null;
         if ((e.pointerType === 'mouse' && e.button !== 0) || moved(e, p)) return;
-        e.stopPropagation();
+        // no stopPropagation: the card's own swipe handler above has to see the release and end its gesture
         runTap();
       });
       titleEl.addEventListener('keydown', (e) => {
