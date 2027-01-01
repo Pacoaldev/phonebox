@@ -573,20 +573,24 @@ W.media = {
     // the phone sends only which widget was tapped, and the agent looks the shortcut up itself. Only while a
     // computer-side player is shown, so the phone's own song or an empty widget never offers it.
     const titleEl = q('.m-title');
-    const tapShortcut = typeof o.tapAction === 'string' && o.tapAction ? (cfg.shortcuts || []).find((s) => s.id === o.tapAction) : null;
-    const canTap = (m) => !!tapShortcut && !!m && !m.idle && !onPhoneSide(resolved(), m);
-    const setTap = (on) => {
+    // read at each use, not once when the widget is built, so a shortcut made after that still works (main.js: what
+    // reads cfg.shortcuts at a tap)
+    const tapShortcut = () => (typeof o.tapAction === 'string' && o.tapAction
+      ? (cfg.shortcuts || []).find((s) => s.id === o.tapAction) : null);
+    const canTap = (m) => !!tapShortcut() && !!m && !m.idle && !onPhoneSide(resolved(), m);
+    const setTap = (on, title) => {
       box.classList.toggle('media-tapable', on);
       titleEl.classList.toggle('m-title-tap', on);
-      if (on && !titleEl.hasAttribute('role')) {
-        titleEl.setAttribute('role', 'button');
-        titleEl.setAttribute('tabindex', '0');
-        titleEl.setAttribute('aria-label', tapShortcut.label || tapShortcut.id);
-      } else if (!on && titleEl.hasAttribute('role')) {
+      if (on) {
+        const s = tapShortcut();
+        const label = [title, s?.label || s?.id].filter(Boolean).join(', '); // what is playing, then what a tap does
+        if (!titleEl.hasAttribute('role')) { titleEl.setAttribute('role', 'button'); titleEl.setAttribute('tabindex', '0'); }
+        if (titleEl.getAttribute('aria-label') !== label) titleEl.setAttribute('aria-label', label);
+      } else if (titleEl.hasAttribute('role')) {
         titleEl.removeAttribute('role'); titleEl.removeAttribute('tabindex'); titleEl.removeAttribute('aria-label');
       }
     };
-    if (tapShortcut && widgetKey) {
+    if (widgetKey) {
       const runTap = () => {
         const m = resolved().media;
         if (!canTap(m)) return;
@@ -594,17 +598,28 @@ W.media = {
         api('/media/tap?widget=' + encodeURIComponent(widgetKey), 'POST', 5000).catch(() => {});
       };
       let titleTap = null;
-      titleEl.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && e.button !== 0) return; titleTap = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
+      const moved = (e, p) => Math.abs(e.clientX - p.x) > 10 || Math.abs(e.clientY - p.y) > 10;
+      titleEl.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return; // a right click is not a tap
+        titleTap = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      });
+      // leaving the title, or moving further than a tap allows, ends the press there: coming back before letting go is no tap
+      titleEl.addEventListener('pointermove', (e) => { if (titleTap && titleTap.id === e.pointerId && moved(e, titleTap)) titleTap = null; });
+      titleEl.addEventListener('pointerleave', () => { titleTap = null; });
       titleEl.addEventListener('pointercancel', () => { titleTap = null; });
       titleEl.addEventListener('pointerup', (e) => {
         if (!titleTap || titleTap.id !== e.pointerId) return;
-        const dx = Math.abs(e.clientX - titleTap.x), dy = Math.abs(e.clientY - titleTap.y);
+        const p = titleTap;
         titleTap = null;
-        if (dx > 10 || dy > 10) return;
+        if ((e.pointerType === 'mouse' && e.button !== 0) || moved(e, p)) return;
         e.stopPropagation();
         runTap();
       });
-      titleEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); runTap(); } });
+      titleEl.addEventListener('keydown', (e) => {
+        if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return; // a held key is one press
+        e.preventDefault();
+        runTap();
+      });
     }
     // tapping the album cover while showing a phone player opens that player so the user can change playlists
     const artWrap = q('.art-wrap');
@@ -1011,7 +1026,6 @@ W.media = {
         // "0:00 / 0:00" that reads as the start of the video; a radio stream keeps its LIVE
         box.classList.toggle('no-length', !!m && !(m.durMs > 0) && m.app !== 'Internet Radio');
         box.classList.toggle('phone-song', !!m?.phone || source === 'phone' || sw.swapPhone); // phone-only / phone tracks need no computer: the offline message stays off
-        setTap(canTap(m));
         q('.m-swap').toggleAttribute('hidden', !sw.swapOn);
         q('.m-swap').classList.toggle('phone', sw.swapPhone);
         renderPhonePlayers(sw, m);
@@ -1053,6 +1067,7 @@ W.media = {
         counter.toggleAttribute('hidden', !canSwitch);
         top.style.touchAction = canSwitch ? 'pan-y' : '';
         showTitle(m.idle ? t('w.nothingPlaying') : (m.title || tp('Unknown track')));
+        setTap(canTap(m), m.idle ? '' : (m.title || tp('Unknown track')));
         setText(q('.m-artist'), m.idle ? t('w.pressToResume') : ([m.artist, m.album].filter(Boolean).join(' · ') || '—'));
         if (m.app === 'Internet Radio' && !(m.durMs > 0)) {
           setFill(m.playing ? '100%' : '0', false);

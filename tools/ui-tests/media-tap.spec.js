@@ -1,17 +1,16 @@
 // Now playing's Tap action (#2948): tapping the track title asks the computer to run the shortcut picked in that
 // widget's settings; off by default, the phone sends only which widget was tapped, and only a tap triggers it.
 const { test, expect } = require('@playwright/test');
-async function open(page, options) {
-  await page.addInitScript((options) => {
+async function open(page, options, shortcuts = [{ id: 'show-tab', label: 'Show playing tab', cmd: 'show-tab' }]) {
+  await page.addInitScript(({ options, shortcuts }) => {
     const config = JSON.stringify({
-      night: { enabled: false }, rules: [],
-      shortcuts: [{ id: 'show-tab', label: 'Show playing tab', cmd: 'show-tab' }],
+      night: { enabled: false }, rules: [], shortcuts,
       display: { language: 'en' },
       pages: [{ id: 'media-test', title: 'Media', widgets: [{ id: 'media', type: 'media', x: 0, y: 0, w: 12, h: 6, options }] }],
     });
     localStorage.setItem('cfg', config);
     localStorage.setItem('pb-demo-config', config);
-  }, options);
+  }, { options, shortcuts });
   await page.goto('/panel/');
   await expect(page.locator('[data-id="media-test"] .w-media')).toBeVisible();
   await page.evaluate(() => {
@@ -41,7 +40,7 @@ test('tapping the track title asks the computer to run the widget\'s shortcut, n
   await apply(page);
   await expect(title(page)).toHaveText('Playing in a tab');
   await expect(title(page)).toHaveAttribute('role', 'button');
-  await expect(title(page)).toHaveAttribute('aria-label', 'Show playing tab');
+  await expect(title(page)).toHaveAttribute('aria-label', 'Playing in a tab, Show playing tab');
   await title(page).click();
   await expect.poll(() => taps(page)).toHaveLength(1);
   const [tap] = await taps(page);
@@ -66,13 +65,49 @@ test('a tap that slides across the title triggers nothing', async ({ page }) => 
   expect(await taps(page)).toEqual([]);
 });
 
-test('a right-button click on the title triggers nothing', async ({ page }) => {
+test('a right-button click, or a press that wanders off the start and comes back, triggers nothing', async ({ page }) => {
   await open(page, { tapAction: 'show-tab' });
   await apply(page);
   const box = await title(page).boundingBox();
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+  const y = box.y + box.height / 2;
+  await page.mouse.click(box.x + box.width / 2, y, { button: 'right' });
+  await page.mouse.move(box.x + 8, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 80, y, { steps: 4 }); // further than a tap allows
+  await page.mouse.move(box.x + 9, y, { steps: 4 });  // and back near the start before letting go
+  await page.mouse.up();
   await page.waitForTimeout(150);
   expect(await taps(page)).toEqual([]);
+});
+
+test('a held Enter runs the shortcut once', async ({ page }) => {
+  await open(page, { tapAction: 'show-tab' });
+  await apply(page);
+  await title(page).focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter'); // the repeat a held key sends
+  await page.keyboard.up('Enter');
+  await expect.poll(() => taps(page)).toHaveLength(1);
+  await page.waitForTimeout(150);
+  expect(await taps(page)).toHaveLength(1);
+});
+
+test('a shortcut made after the widget was built works, and the track title is part of the button name', async ({ page }) => {
+  await open(page, { tapAction: 'show-tab' }, []);
+  await apply(page);
+  await expect(title(page)).toHaveText('Playing in a tab');
+  await expect(title(page)).not.toHaveAttribute('role', 'button');
+  await page.evaluate(async () => {
+    const config = JSON.parse(localStorage.getItem('pb-demo-config'));
+    config.shortcuts = [{ id: 'show-tab', label: 'Show playing tab', cmd: 'show-tab' }];
+    localStorage.setItem('pb-demo-config', JSON.stringify(config));
+    await (await import('/panel/main.js')).loadConfig();
+  });
+  await apply(page, { app: 'Chrome', title: 'Second song', artist: 'Artist', album: '', playing: true, posMs: 30000, durMs: 200000, canSeek: true, ageMs: 0 });
+  await expect(title(page)).toHaveAttribute('role', 'button');
+  await expect(title(page)).toHaveAttribute('aria-label', 'Second song, Show playing tab');
+  await title(page).click();
+  await expect.poll(() => taps(page)).toHaveLength(1);
 });
 
 test('without the option, with a removed shortcut or while idle the title is not tappable', async ({ page }) => {
